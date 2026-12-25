@@ -1,0 +1,661 @@
+"""ゲームの本体：1 tick ごとに全員の操作を受け取って、村を進める。
+
+- 画面・通信・LLM のことは何も知らない。同じ種と同じ操作なら、必ず同じ試合になる
+- 誰が操作しているか（人間・ボット・LLM）も区別しない。全員が同じ Command を出し、同じ決まりで動く
+- 起きたことは emit() で events に積む（全員ぶんの正解。record.py が truth.jsonl に書く）
+- 本人が知りえたことは memory.py が、本人の視野に入ったものだけから作る
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field
+from typing import Iterable, Optional
+
+from .config import DT, TPS, Config
+from .memory import Memory
+from .village import REACH, SNOWY, Spot, Village
+
+VILLAGER, WOLF = "villager", "wolf"
+ROLE_JA = {VILLAGER: "村人", WOLF: "人狼"}
+
+# 名前は全部 3 文字で、ふつうの単語や互いの一部にならないもの（発言を規則で調べるとき、取り違えないように）
+NAMES = ("アキラ", "イツキ", "カエデ", "シオン", "ツバサ", "ナギサ", "ヒナタ", "マコト", "ミナト", "ユズル", "リツカ", "ワカナ")
+
+DAWN_MIN, DUSK_MIN = 8 * 60, 16 * 60
+
+
+@dataclass(frozen=True)
+class ChoreKind:
+    """支度の種類：src で品を用意して、dst に納める"""
+    item: str
+    src: str
+    dst: str
+    pick: str     # 「薪を束ねる」
+    drop: str     # 「囲炉裏に積む」
+
+
+CHORES = {c.item: c for c in (
+    ChoreKind("薪", "chop", "hearth", "薪を割って束ねる", "囲炉裏のそばに積む"),
+    ChoreKind("炭", "kiln", "coalbin", "炭を窯から出す", "炭置き場に納める"),
+    ChoreKind("水", "well", "trough", "井戸で水をくむ", "家畜の水桶に注ぐ"),
+    ChoreKind("粉", "millstone", "shelf", "石臼で粉をひく", "食料棚に納める"),
+    ChoreKind("干し魚", "net", "shelf", "網から魚を外して束ねる", "食料棚に吊るす"),
+    ChoreKind("羊毛", "sheep", "spindle", "羊の毛を刈る", "糸車のそばに納める"),
+    ChoreKind("毛布", "loom", "bedding", "織り上がった毛布をたたむ", "寝具棚にしまう"),
+    ChoreKind("縄", "ropes", "mooring", "縄をなう", "舟をつなぎ直す"),
+    ChoreKind("釘", "anvil", "waterwheel", "釘を打つ", "水車の軸を直す"),
+    ChoreKind("薬草", "herbs", "mortar", "雪の下の薬草を摘む", "薬研でひく"),
+    ChoreKind("油", "oil", "beacon", "油を汲み分ける", "かがり火の台に注ぐ"),
+    ChoreKind("餅", "mochi", "altar", "供え物の餅を包む", "祭壇に供える"),
+    ChoreKind("薬箱", "medicine", "bedding", "薬箱に薬を詰める", "寝具棚の隣に備える"),
+)}
+
+
+@dataclass
+class Chore:
+    id: str
+    kind: ChoreKind
+    owner: str
+    stage: str = "todo"       # todo → carrying → done
+    fake: bool = False        # 人狼の「支度のふり」。帳簿に載らない
+    inherited_from: str = ""
+
+
+@dataclass
+class Work:
+    """台の前での作業（品の用意・納める・鐘を鳴らす）"""
+    kind: str                 # pick / drop / ring
+    spot: Spot
+    need: int                 # かかる tick
+    done: int = 0
+    chore: Optional[Chore] = None
+
+
+@dataclass
+class Command:
+    """1 tick ぶんの操作。mx・my は動く向き（長さ 1 まで）"""
+    mx: float = 0.0
+    my: float = 0.0
+    act: str = ""             # work（作業）・ring（鐘）・change（狼になる／人に戻る）・attack（襲う）
+    target: str = ""          # work なら支度の id（省略すると、その場でできるもの）
+    say: str = ""             # 立ち話
+
+
+@dataclass
+class Player:
+    name: str
+    role: str
+    index: int
+    x: float = 0.0
+    y: float = 0.0
+    angle: float = math.pi / 2
+    alive: bool = True
+    fate: str = ""                         # killed / exiled
+    chores: list[Chore] = field(default_factory=list)
+    carry: Optional[Chore] = None
+    work: Optional[Work] = None
+    moving: bool = False
+    # 人狼だけ
+    form: str = "human"                    # human / to_beast / beast / to_human
+    form_left: int = 0                     # 今の姿の残り tick
+    cooldown: int = 0
+    fed: bool = False                      # この変身でもう襲った
+    stun: int = 0
+    beast_id: str = ""                     # 狼の姿の間だけの、誰だか分からない番号
+    # 目と耳
+    seen: "Seen" = None                    # 今見えているもの
+    evidence: list[dict] = field(default_factory=list)   # 前の寄り合いのあとに見た亡骸・狼（あれば鐘を鳴らせる）
+    last_print: tuple[float, float] = (0.0, 0.0)
+    last_talk: int = -10**9
+
+    @property
+    def is_wolf(self) -> bool:
+        return self.role == WOLF
+
+    @property
+    def human(self) -> bool:
+        return self.form == "human"
+
+
+@dataclass
+class Seen:
+    """ある人に今見えているもの。people は人の姿（変身の途中も含む）、beasts は狼の姿"""
+    people: list[str] = field(default_factory=list)
+    beasts: list[str] = field(default_factory=list)     # 名前（見た人に教えてよいかは view が決める）
+    bodies: list[str] = field(default_factory=list)
+    paws: list["Print"] = field(default_factory=list)
+
+
+@dataclass
+class Body:
+    victim: str
+    x: float
+    y: float
+    place: str
+    tick: int
+    killer: str
+    item: str = ""            # 亡くなったとき手に持っていた品
+
+
+@dataclass
+class Print:
+    x: float
+    y: float
+    angle: float
+    tick: int
+    beast: bool
+
+
+class Game:
+    def __init__(self, cfg: Config, village: Optional[Village] = None, names: Optional[list[str]] = None,
+                 roles: Optional[dict[str, str]] = None, seed: int = 0):
+        self.cfg = cfg.check()
+        self.village = village or Village.load()
+        self.seed = seed
+        self.rng = random.Random(f"game:{seed}")
+        names = list(names or self.rng.sample(NAMES, cfg.players))
+        if len(names) != cfg.players or len(set(names)) != len(names):
+            raise ValueError("names は players と同じ数の、重ならない名前")
+        if cfg.players > len(self.village.seats):
+            raise ValueError("このマップの席の数より人が多い")
+        self.players: dict[str, Player] = {}
+        roles = self._deal(names, roles)
+        for i, n in enumerate(names):
+            self.players[n] = Player(n, roles[n], i, seen=Seen())
+        self.tick = 0                 # 支度の時間だけ進む。寄り合いの間は止まる
+        self.day = 0
+        self.day_start = 0
+        self._days: list[tuple[int, int]] = []        # (何日目, その朝の tick)
+        self.phase = "ready"          # ready → day ⇄ meeting → over
+        self.winner: Optional[str] = None      # villager / wolf / ""（打ち切り）
+        self.win_reason = ""
+        self.bodies: list[Body] = []
+        self.prints: list[Print] = []
+        self.kills: list[dict] = []
+        self.events: list[dict] = []           # 起きたことの正解（取り出す側が空にする）
+        self.deliveries: list[dict] = []       # 本物の納品（tick, who, item）
+        self.known_dead: list[str] = []        # 寄り合いの点呼で全員に知れた死者
+        self.exiled: dict[str, str] = {}       # 追放された人 → 役職
+        self.meeting_no = 0
+        self.call: Optional[dict] = None       # 今の寄り合いが開かれたわけ
+        self._ledger_from = 0
+        self._deal_chores()
+        self.total_chores = sum(len(p.chores) for p in self.villagers())
+        self.memories = {n: Memory(self, p) for n, p in self.players.items()}
+
+    # ── 配役と支度 ──
+    def _deal(self, names: list[str], roles: Optional[dict[str, str]]) -> dict[str, str]:
+        """roles で決まっている人はそのまま、残りをくじで決める"""
+        roles = dict(roles or {})
+        bad = set(roles) - set(names) or set(roles.values()) - {VILLAGER, WOLF}
+        if bad:
+            raise ValueError(f"配役が正しくない: {bad}")
+        rest = [n for n in names if n not in roles]
+        need = self.cfg.wolves - sum(r == WOLF for r in roles.values())
+        if not 0 <= need <= len(rest):
+            raise ValueError("決めた配役と人狼の数が合わない")
+        wolves = set(self.rng.sample(rest, need))
+        return {n: roles.get(n) or (WOLF if n in wolves else VILLAGER) for n in names}
+
+    def _deal_chores(self) -> None:
+        """全員に同じ数の支度を配る。長い道のりばかりの人が出ないよう、何通りか引いて差の小さいものを使う"""
+        kinds = list(CHORES.values())
+        k = self.cfg.chores
+
+        def cost(items: Iterable[ChoreKind]) -> float:
+            return sum(self.haul(c) for c in items)
+
+        def draw() -> dict[str, list[ChoreKind]]:
+            out = {}
+            for n in self.players:
+                pool: list[ChoreKind] = []
+                while len(pool) < k:
+                    pool += self.rng.sample(kinds, min(len(kinds), k - len(pool)))
+                out[n] = pool
+            return out
+
+        best = min((draw() for _ in range(40)), key=lambda d: max(map(cost, d.values())) - min(map(cost, d.values())))
+        no = 0
+        for n, items in best.items():
+            p = self.players[n]
+            for c in items:
+                no += 1
+                p.chores.append(Chore(f"c{no}", c, n, fake=p.is_wolf))
+
+    def haul(self, c: ChoreKind) -> float:
+        a, b = self.village.stations[c.src], self.village.stations[c.dst]
+        return self.village.distance(a.x, a.y, b.x, b.y)
+
+    # ── 人の一覧 ──
+    def alive(self) -> list[str]:
+        return [n for n, p in self.players.items() if p.alive]
+
+    def villagers(self, alive: bool = False) -> list[Player]:
+        return [p for p in self.players.values() if not p.is_wolf and (p.alive or not alive)]
+
+    def wolves(self, alive: bool = False) -> list[Player]:
+        return [p for p in self.players.values() if p.is_wolf and (p.alive or not alive)]
+
+    def mates(self, name: str) -> list[str]:
+        return [p.name for p in self.wolves() if p.name != name] if self.players[name].is_wolf else []
+
+    def publicly_alive(self) -> list[str]:
+        """全員が「生きている」と思っている人（寄り合いの点呼のあとに死んだ人は、まだ入っている）"""
+        return [n for n in self.players if n not in self.known_dead and n not in self.exiled]
+
+    # ── 時刻 ──
+    def day_of(self, tick: int) -> int:
+        for d, start in reversed(self._days):
+            if tick >= start:
+                return d
+        return self.day
+
+    def minutes(self, tick: Optional[int] = None) -> float:
+        """村の時計で、その日の 0 時から何分か（8:00〜16:00）"""
+        tick = self.tick if tick is None else tick
+        start = next((s for d, s in reversed(self._days) if tick >= s), self.day_start)
+        frac = min(1.0, (tick - start) / self.cfg.day_ticks)
+        return DAWN_MIN + (DUSK_MIN - DAWN_MIN) * frac
+
+    def clock(self, tick: Optional[int] = None) -> str:
+        m = int(self.minutes(tick))
+        return f"{m // 60}:{m % 60:02d}"
+
+    def tick_at(self, day: int, minutes: float) -> int:
+        """村の時計の時刻を tick に直す"""
+        start = next((s for d, s in self._days if d == day), self.day_start)
+        return round(start + (minutes - DAWN_MIN) / (DUSK_MIN - DAWN_MIN) * self.cfg.day_ticks)
+
+    @property
+    def seconds_left(self) -> float:
+        return max(0.0, (self.day_start + self.cfg.day_ticks - self.tick) * DT)
+
+    # ── 進行 ──
+    def emit(self, kind: str, **data) -> dict:
+        ev = {"tick": self.tick, "day": self.day, "clock": self.clock() if self.day else "", "kind": kind, **data}
+        self.events.append(ev)
+        return ev
+
+    def start(self) -> None:
+        self.emit("game_start", roles={n: p.role for n, p in self.players.items()}, total_chores=self.total_chores)
+        self._dawn()
+
+    def _dawn(self) -> None:
+        self.day += 1
+        self.day_start = self.tick
+        self._days.append((self.day, self.tick))
+        self.phase = "day"
+        self.call = None
+        self.bodies.clear()
+        self.prints.clear()
+        self._ledger_from = self.tick
+        seats = list(self.village.seats)
+        self.rng.shuffle(seats)
+        for p, (x, y) in zip(self.players.values(), seats):
+            p.x, p.y = x, y
+            p.last_print = (x, y)
+            p.angle = math.pi / 2
+            p.work = None
+            p.evidence = []
+            p.seen = Seen()
+            self._be_human(p)
+            p.cooldown = round(self.cfg.first_cooldown_seconds * TPS) if p.is_wolf else 0
+        handed = self._hand_over() if self.cfg.inherit_chores else {}
+        self.emit("dawn", alive=self.alive(), handed=handed)
+        self._look()
+        for n in self.alive():
+            self.memories[n].on_dawn(handed)
+
+    def _hand_over(self) -> dict[str, list[str]]:
+        """欠けた村人の残りの支度を、残りの少ない人から順に分ける"""
+        handed: dict[str, list[str]] = {}
+        heirs = self.villagers(alive=True)
+        for p in self.villagers():
+            if p.alive:
+                continue
+            for c in [c for c in p.chores if c.stage != "done"]:
+                heir = min(heirs, key=lambda q: (sum(x.stage != "done" for x in q.chores), q.index))
+                p.chores.remove(c)
+                c.stage, c.owner, c.inherited_from = "todo", heir.name, c.inherited_from or p.name
+                heir.chores.append(c)
+                handed.setdefault(heir.name, []).append(c.kind.item)
+        return handed
+
+    def step(self, commands: dict[str, Command]) -> None:
+        """支度の時間を 1 tick 進める"""
+        if self.phase != "day":
+            raise RuntimeError(f"支度の時間ではない（{self.phase}）")
+        self.tick += 1
+        for n in self.alive():
+            self._timers(self.players[n])
+        for n in self.alive():
+            p = self.players[n]
+            if p.alive:                                 # この tick のうちに襲われた人は動けない
+                self._act(p, commands.get(n) or Command())
+            if self.phase != "day":
+                return
+        life = {True: round(self.cfg.pawprint_seconds * TPS), False: round(self.cfg.footprint_seconds * TPS)}
+        if self.tick % TPS == 0:
+            self.prints = [q for q in self.prints if self.tick - q.tick < life[q.beast]]
+        self._look()
+        for n in self.alive():
+            self.memories[n].update()
+        if self.tick - self.day_start >= self.cfg.day_ticks:
+            self._open_meeting(reason="dusk")
+
+    def _timers(self, p: Player) -> None:
+        if p.stun > 0:
+            p.stun -= 1
+        if not p.is_wolf:
+            return
+        if p.form == "human":
+            p.cooldown = max(0, p.cooldown - 1)
+            return
+        p.form_left -= 1
+        if p.form_left > 0:
+            return
+        if p.form == "to_beast":
+            p.form, p.form_left, p.fed = "beast", round(self.cfg.beast_seconds * TPS), False
+            p.beast_id = f"beast{self.rng.randrange(10 ** 6)}"
+            self.emit("beast", who=p.name, place=self.place(p), **self._xy(p))
+        elif p.form == "beast":
+            self._turn_back(p)
+        else:
+            self._be_human(p)
+            p.cooldown = round(self.cfg.cooldown_seconds * TPS)
+            self.emit("human", who=p.name, place=self.place(p), witnesses=self.watchers(p.name), **self._xy(p))
+            self.memories[p.name].on_human()
+
+    def _be_human(self, p: Player) -> None:
+        p.form, p.form_left, p.fed, p.stun, p.beast_id = "human", 0, False, 0, ""
+
+    def _turn_back(self, p: Player) -> None:
+        p.form, p.form_left = "to_human", max(1, round(self.cfg.change_seconds * TPS))
+        self.emit("turning_human", who=p.name, place=self.place(p), **self._xy(p))
+
+    # ── 操作 ──
+    def _act(self, p: Player, c: Command) -> None:
+        if c.say and self.cfg.field_talk and p.human:
+            self._talk(p, c.say)
+        d = math.hypot(c.mx, c.my) if math.isfinite(c.mx) and math.isfinite(c.my) else 0.0
+        busy = p.form in ("to_beast", "to_human") or p.stun > 0
+        p.moving = False
+        if d > 0.05 and not busy:
+            p.work = None                                # 動いたら作業はやめる
+            v = (self.cfg.beast_speed if p.form == "beast" else self.cfg.speed) * DT * min(1.0, d)
+            p.angle = math.atan2(c.my, c.mx)
+            nx, ny = self.village.slide(p.x, p.y, c.mx / d * v, c.my / d * v, self.cfg.body_radius)
+            p.moving = math.hypot(nx - p.x, ny - p.y) > v * .1
+            p.x, p.y = nx, ny
+            self._leave_print(p)
+        if busy:
+            return
+        if c.act == "work":
+            self._start_work(p, c.target)
+        elif c.act == "ring":
+            self._start_ring(p)
+        elif c.act == "change":
+            self._change(p)
+        elif c.act == "attack":
+            self._attack(p)
+        if p.work:
+            p.work.done += 1
+            if p.work.done >= p.work.need:
+                self._finish_work(p)
+
+    def _leave_print(self, p: Player) -> None:
+        beast = p.form == "beast"
+        if beast and not self.cfg.pawprints:
+            return
+        if math.hypot(p.x - p.last_print[0], p.y - p.last_print[1]) < 0.7:
+            return
+        p.last_print = (p.x, p.y)
+        if self.village.cell(p.x, p.y) in SNOWY:
+            self.prints.append(Print(round(p.x, 2), round(p.y, 2), round(p.angle, 2), self.tick, beast))
+
+    def _talk(self, p: Player, text: str) -> None:
+        text = " ".join(str(text).split())[:self.cfg.talk_max_chars]
+        if not text or self.tick - p.last_talk < TPS:
+            return
+        p.last_talk = self.tick
+        heard = [q.name for q in self.players.values()
+                 if q.alive and q is not p and math.hypot(q.x - p.x, q.y - p.y) <= self.cfg.hearing]
+        self.emit("talk", who=p.name, text=text, heard=heard, place=self.place(p), **self._xy(p))
+        for n in [p.name] + heard:
+            self.memories[n].on_talk(p.name, text, visible=n == p.name or p.name in self.players[n].seen.people)
+
+    # ── 支度 ──
+    def doable(self, p: Player, target: str = "") -> Optional[tuple[str, Chore, Spot]]:
+        """今いる所でできる支度（pick か drop）"""
+        if not p.human:
+            return None
+        if p.carry:
+            s = self.village.stations[p.carry.kind.dst]
+            return ("drop", p.carry, s) if self.near(p, s) else None
+        for c in p.chores:
+            if c.stage == "todo" and (not target or target in (c.id, c.kind.item)):
+                s = self.village.stations[c.kind.src]
+                if self.near(p, s):
+                    return "pick", c, s
+        return None
+
+    def near(self, p: Player, s: Spot) -> bool:
+        return math.hypot(p.x - s.x, p.y - s.y) <= REACH
+
+    def _start_work(self, p: Player, target: str) -> None:
+        if p.work:
+            return
+        job = self.doable(p, target)
+        if not job:
+            return
+        kind, chore, spot = job
+        sec = self.cfg.pick_seconds if kind == "pick" else self.cfg.drop_seconds
+        p.work = Work(kind, spot, max(1, round(sec * TPS)), chore=chore)
+        p.angle = math.atan2(spot.y - p.y, spot.x - p.x)
+
+    def _finish_work(self, p: Player) -> None:
+        w, p.work = p.work, None
+        if w.kind == "ring":
+            self._open_meeting(reason="bell", caller=p.name, bell=w.spot)
+            return
+        c = w.chore
+        if w.kind == "pick":
+            c.stage, p.carry = "carrying", c
+        else:
+            c.stage, p.carry = "done", None
+            if not c.fake:
+                self.deliveries.append({"tick": self.tick, "who": p.name, "item": c.kind.item})
+        self.emit(w.kind, who=p.name, item=c.kind.item, place=w.spot.place, fake=c.fake)
+        self.memories[p.name].on_chore(w.kind, c)
+        if p.is_wolf and all(x.stage == "done" for x in p.chores):
+            for x in p.chores:                           # ふりをする支度が尽きないように、また最初から
+                x.stage = "todo"
+        self._check_win()
+
+    def progress(self) -> tuple[int, int]:
+        return len(self.deliveries), self.total_chores
+
+    def ledger_counts(self) -> dict[str, int]:
+        """前の寄り合いのあと（＝今日）に納められた品の数。誰が納めたかは載らない"""
+        out: dict[str, int] = {}
+        for d in self.deliveries:
+            if d["tick"] > self._ledger_from:
+                out[d["item"]] = out.get(d["item"], 0) + 1
+        return out
+
+    # ── 人狼 ──
+    def _change(self, p: Player) -> None:
+        if not p.is_wolf:
+            return
+        if p.form == "beast":
+            self._turn_back(p)
+        elif p.form == "human" and p.cooldown == 0:
+            p.work = None
+            p.form, p.form_left = "to_beast", max(1, round(self.cfg.change_seconds * TPS))
+            self.emit("turning_beast", who=p.name, place=self.place(p), **self._xy(p))
+            self.memories[p.name].on_beast()
+
+    def prey(self, p: Player) -> Optional[str]:
+        """今襲える相手（いちばん近い村人）"""
+        if p.form != "beast" or p.fed or p.stun > 0:
+            return None
+        near = [(math.hypot(q.x - p.x, q.y - p.y), q.name) for q in self.villagers(alive=True)]
+        near = [(d, n) for d, n in near if d <= self.cfg.attack_range
+                and self.village.clear_line(p.x, p.y, self.players[n].x, self.players[n].y)]
+        return min(near)[1] if near else None
+
+    def _attack(self, p: Player) -> None:
+        victim = self.prey(p)
+        if not victim:
+            return
+        q = self.players[victim]
+        saw_kill = [w for w in self.watchers(p.name) if w != victim]
+        q.alive, q.fate, q.work = False, "killed", None
+        item = q.carry.kind.item if q.carry else ""
+        if q.carry:
+            q.carry.stage, q.carry = "todo", None
+        body = Body(victim, q.x, q.y, self.place(q), self.tick, p.name, item)
+        self.bodies.append(body)
+        p.fed, p.stun = True, round(self.cfg.feed_seconds * TPS)
+        rec = {"killer": p.name, "victim": victim, "place": body.place, "witnesses": saw_kill}
+        self.kills.append({"tick": self.tick, "day": self.day, **rec, **self._xy(q)})
+        self.emit("kill", **rec, **self._xy(q))
+        if not self.cfg.inherit_chores:
+            self.total_chores -= sum(c.stage != "done" for c in q.chores)
+        self.memories[p.name].on_kill(victim)
+        self.memories[victim].on_dead()
+        self._check_win()
+
+    # ── 鐘 ──
+    def bell_near(self, p: Player) -> Optional[Spot]:
+        return next((b for b in self.village.bells if self.near(p, b)), None)
+
+    def _start_ring(self, p: Player) -> None:
+        bell = self.bell_near(p)
+        if bell and p.human and p.evidence and not (p.work and p.work.kind == "ring"):
+            p.work = Work("ring", bell, max(1, round(self.cfg.ring_seconds * TPS)))
+            p.angle = math.atan2(bell.y - p.y, bell.x - p.x)
+
+    # ── 目 ──
+    def sight(self, p: Player) -> float:
+        return self.cfg.sight_wolf if p.is_wolf else self.cfg.sight_villager
+
+    def _look(self) -> None:
+        v, r = self.village, self.cfg.body_radius
+        alive = [p for p in self.players.values() if p.alive]
+        paws = [q for q in self.prints if q.beast]
+        for p in alive:
+            s = self.sight(p)
+            seen = Seen()
+            for q in alive:
+                if q is not p and v.can_see(p.x, p.y, q.x, q.y, s, r):
+                    (seen.beasts if q.form == "beast" else seen.people).append(q.name)
+            for b in self.bodies:
+                if v.can_see(p.x, p.y, b.x, b.y, s, r):
+                    seen.bodies.append(b.victim)
+            if paws and self.tick % 5 == p.index % 5:
+                seen.paws = [q for q in paws if v.can_see(p.x, p.y, q.x, q.y, s, 0.1)]
+            p.seen = seen
+            for n in seen.bodies:
+                self._note(p, "body", n)
+            for n in seen.beasts:
+                self._note(p, "beast", self.players[n].beast_id)
+            for n in seen.people:
+                if self.players[n].form != "human":
+                    self._note(p, "change", n)
+
+    @staticmethod
+    def _note(p: Player, kind: str, what: str) -> None:
+        if not any(e["kind"] == kind and e["what"] == what for e in p.evidence):
+            p.evidence.append({"kind": kind, "what": what})
+
+    def watchers(self, name: str) -> list[str]:
+        """今その人が見えている、生きている人（村人も人狼も）"""
+        q = self.players[name]
+        return [p.name for p in self.players.values() if p.alive and p.name != name
+                and self.village.can_see(p.x, p.y, q.x, q.y, self.sight(p), self.cfg.body_radius)]
+
+    def place(self, p: Player) -> str:
+        return self.village.place_at(p.x, p.y)
+
+    @staticmethod
+    def _xy(p: Player) -> dict:
+        return {"x": round(p.x, 2), "y": round(p.y, 2)}
+
+    # ── 寄り合い ──
+    def _open_meeting(self, reason: str, caller: str = "", bell: Optional[Spot] = None) -> None:
+        for n in self.alive():
+            p = self.players[n]
+            p.work = None
+            if p.form != "human":                        # 鐘の音で人の姿に戻る（誰にも見られない）
+                self._be_human(p)
+        self.phase = "meeting"
+        self.meeting_no += 1
+        missing = [n for n, p in self.players.items() if not p.alive and n not in self.known_dead and n not in self.exiled]
+        self.known_dead += missing
+        done, total = self.progress()
+        self.call = {
+            "no": self.meeting_no, "day": self.day, "clock": self.clock(), "tick": self.tick, "reason": reason,
+            "caller": caller, "bell": bell.place if bell else "", "missing": missing,
+            "ledger": self.ledger_counts() if self.cfg.ledger else None, "done": done, "total": total,
+            "bodies": [{"victim": b.victim, "place": b.place} for b in self.bodies] if self.cfg.announce_body_place else [],
+        }
+        self.emit("meeting_open", **{k: v for k, v in self.call.items() if k not in ("day", "clock", "tick")},
+                  body_seen_by={b.victim: [n for n in self.alive() if any(
+                      e["kind"] == "body" and e["what"] == b.victim for e in self.players[n].evidence)] for b in self.bodies})
+        for n in self.alive():
+            self.memories[n].on_meeting(self.call)
+
+    def close_meeting(self, exiled: Optional[str]) -> None:
+        """寄り合いの結果を反映して、次の朝へ（決着がついていれば終わり）"""
+        if self.phase != "meeting":
+            raise RuntimeError("寄り合いの途中ではない")
+        if exiled:
+            p = self.players[exiled]
+            p.alive, p.fate = False, "exiled"
+            if p.carry:
+                p.carry.stage, p.carry = "todo", None
+            self.exiled[exiled] = p.role
+            if not self.cfg.inherit_chores and not p.is_wolf:
+                self.total_chores -= sum(c.stage != "done" for c in p.chores)
+        self.emit("exile", who=exiled or "", role=self.players[exiled].role if exiled else "")
+        for n in self.players:
+            if self.players[n].alive or n == exiled:
+                self.memories[n].on_exile(exiled)
+        if self._check_win():
+            return
+        if self.day >= self.cfg.max_days:
+            self._finish("", "max_days")
+            return
+        self._dawn()
+
+    # ── 勝敗 ──
+    def _check_win(self) -> bool:
+        if self.phase == "over":
+            return True
+        wolves, villagers = len(self.wolves(alive=True)), len(self.villagers(alive=True))
+        done, total = self.progress()
+        if wolves == 0:
+            self._finish(VILLAGER, "exile")
+        elif villagers <= wolves:
+            self._finish(WOLF, "kill")
+        elif done >= total:
+            self._finish(VILLAGER, "chores")
+        return self.phase == "over"
+
+    def _finish(self, winner: str, reason: str) -> None:
+        self.phase, self.winner, self.win_reason = "over", winner, reason
+        done, total = self.progress()
+        self.emit("game_over", winner=winner, reason=reason, alive=self.alive(), done=done, total=total)
+        for n in self.players:
+            self.memories[n].finish()
+
+
+WIN_TEXT = {
+    (VILLAGER, "chores"): "冬支度がすべて整い、村は門を閉ざした。村人の勝ち。",
+    (VILLAGER, "exile"): "人狼はすべて村を追われた。村人の勝ち。",
+    (WOLF, "kill"): "村人の数が人狼と並んだ。もう誰も止められない。人狼の勝ち。",
+    ("", "max_days"): "決着がつかないまま、日が尽きた。勝者なし。",
+}

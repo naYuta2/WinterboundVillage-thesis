@@ -1,0 +1,68 @@
+// 待合：役・名前・人数・決まりを選んで始める
+import { $, el, btn, pressed, portrait, wolfPicture, sheet, uncover } from './ui.js';
+
+const FLAGS = [
+  ['ledger', '帳簿を読み上げる', '寄り合いで、その日に納められた品の数が分かる。人狼が納めたふりをした品は載らない'],
+  ['defense', '弁明と決選の投票をする', '指名を集めた人が最後に話してから、もう一度投票する。切ると、最初の投票で決まる'],
+  ['field_talk', '立ち話ができる', '支度の時間にも、5 ユニット以内の人に声が届く'],
+  ['pawprints', '雪に狼の足跡が残る', '狼の姿で雪の上を歩くと、しばらく足跡が消えない'],
+  ['autopsy', '亡くなった時刻が分かる', '亡骸を見つけた人に、およその時刻が伝わる'],
+  ['beast_anonymous', '狼の姿では誰だか分からない', '切ると、狼を見ただけで名前まで分かる'],
+  ['reveal_role', '追放した人の正体を知らせる', '切ると、人狼だったかどうかは最後まで分からない'],
+  ['announce_body_place', '亡骸のあった場所を全員に知らせる', '切ると、見つけた人の口からしか伝わらない'],
+];
+const STEPS = [['players', '村の人数', 4, 12, 1, ' 人'], ['wolves', 'うち人狼', 1, 5, 1, ' 人'], ['day_seconds', '1 日の長さ', 40, 240, 20, ' 秒'], ['chores', '1 人の支度', 1, 8, 1, ' つ'], ['discussion_rounds', '議論の回り', 0, 5, 1, ' 回']];
+let open = false;
+
+export function renderLobby(app) {
+  const { lobby: L, info } = app, o = L.options, me = L.me, send = app.send, set = v => send({ t: 'options', options: v });
+  const role = me.watch ? 'watch' : me.role;
+  const taken = new Set(L.people.filter(p => p.id !== me.id && !p.watch).map(p => p.name));
+  const pick = (key, label, small) => btn([label, el('small', {}, small)], () => send({ t: 'prefs', name: me.name, role: key === 'watch' ? '' : key, watch: key === 'watch' }), 'pick', pressed(role === key));
+  const step = ([key, label, lo, hi, by, unit]) => {
+    const v = o[key], max = key === 'wolves' ? Math.max(1, Math.ceil(o.players / 2) - 1) : hi;
+    const go = d => { const n = Math.min(max, Math.max(lo, v + d * by)); const more = key === 'players' && o.wolves * 2 >= n ? { wolves: Math.max(1, Math.ceil(n / 2) - 1) } : {}; set({ [key]: n, ...more }); };
+    return el('div', { class: 'step' }, label, el('span', {}, btn('−', () => go(-1), '', { 'aria-label': `${label}を減らす`, disabled: !L.host || v <= lo }), el('b', {}, `${v}${unit}`), btn('＋', () => go(1), '', { 'aria-label': `${label}を増やす`, disabled: !L.host || v >= max })));
+  };
+  const busy = L.phase === 'game';
+  const root = $('lobby'), top = root.scrollTop;
+  root.replaceChildren(
+    el('div', { class: 'sign' }, el('div', {}, el('h1', {}, '冬ごもりの村')), el('p', {}, '雪が道を閉ざす前に、支度を終える。', el('br'), 'この中の誰かは、人ではない。')),
+    el('div', { class: 'desk' },
+      el('fieldset', { class: 'field' }, el('legend', {}, 'あなたの役'), el('div', { class: 'picks' }, pick('', 'くじ', '配られるまで分からない'), pick('villager', '村人', '支度をして人狼を探す'), pick('wolf', '人狼', '狼になって村人を襲う'), pick('watch', '観戦', 'ボットだけの試合を見る'))),
+      !me.watch && el('fieldset', { class: 'field' }, el('legend', {}, 'あなたの名前'), el('div', { class: 'names' },
+        btn('くじ', () => send({ t: 'prefs', name: '' }), 'pick any', pressed(!me.name)),
+        info.names.map(n => btn([portrait(n), n], () => send({ t: 'prefs', name: n }), 'pick', { ...pressed(me.name === n), disabled: taken.has(n) })))),
+      el('div', { class: 'field' }, el('div', { class: 'counts' }, STEPS.slice(0, 2).map(step))),
+      el('details', { class: 'rules', open, ontoggle: e => { open = e.currentTarget.open; } }, el('summary', {}, '決まりを変える'), el('div', { class: 'grid' }, STEPS.slice(2).map(step),
+        FLAGS.map(([k, label, text]) => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: !!o[k], disabled: !L.host, onchange: e => set({ [k]: e.target.checked }) }), el('span', {}, label, el('br'), el('span', { class: 'quiet' }, text)))))),
+      L.people.length > 1 && el('div', { class: 'field' }, el('span', { class: 'label' }, `ここにいる人（${L.people.length} 人）`), el('div', { class: 'crowd' }, L.people.map(p => el('span', {}, (p.name || '名前はくじ') + (p.id === me.id ? '（自分）' : '') + (p.watch ? '：観戦' : ''))))),
+      el('div', { class: 'foot' },
+        btn(busy ? '試合の途中です' : L.host ? (me.watch ? '試合を始めて見る' : '村に入る') : '始まるのを待っています', () => send({ t: 'start' }), 'main', { disabled: busy || !L.host }),
+        btn('遊び方', () => howTo(app)), !app.net.local && btn('記録を見る', () => app.openRuns())),
+      !me.watch && el('p', { class: 'quiet' }, `ほかの ${Math.max(0, o.players - L.people.filter(p => !p.watch).length)} 人の操作役：${app.others}`)),
+    el('div'));
+  root.scrollTop = top;
+}
+
+export function howTo(app) {
+  const c = app.lobby?.options || app.info.defaults;
+  sheet('遊び方', el('div', { class: 'how' },
+    el('section', {}, el('h3', {}, '勝ち負け'), el('ul', {},
+      el('li', {}, '村人は、全員の支度をすべて終えるか、人狼を全員追放すれば勝ち。'), el('li', {}, '人狼は、生きている村人の数を自分たちと同じかそれ以下まで減らせば勝ち。'))),
+    el('section', {}, el('h3', {}, '支度の時間（朝 8 時から 16 時の日没まで）'), el('ul', {},
+      el('li', {}, '支度は運びもの。品を用意する場所で作業し、納める場所まで運んで、もう一度作業する。手に持った品は、見た人に分かる。'),
+      el('li', {}, '見えるのは、村人は 5 ユニット、人狼は 8 ユニット先まで。壁や木の向こうは見えない。1 ユニットは人の背丈。'),
+      el('li', {}, '亡骸か狼の姿を見た人は、広場・見張り台・牧舎の鐘を鳴らして全員を集められる。鳴らさなくても、日が沈めば寄り合いになる。'))),
+    el('section', {}, el('h3', {}, '人狼'), el('ul', {},
+      el('li', {}, '狼に姿を変えると、足が速くなり、近くの村人を襲える。狼の姿は誰だか分からないが、変わる瞬間を見られると名前まで知られる。'),
+      el('li', {}, '人に戻ってしばらくは、また変わることができない。雪の上の狼の足跡は、少しのあいだ残る。'),
+      el('li', {}, '支度はふりだけ。納めても、寄り合いで読まれる帳簿の数には入らない。'))),
+    el('section', {}, el('h3', {}, '寄り合い'), el('ul', {},
+      el('li', {}, '死んだ人の名前だけが知らされる。どこで何があったかは、見た人が話さなければ伝わらない。'),
+      el('li', {}, '順に証言し、議論し、追放したい人を指名する。票を集めた人の弁明を聞いてから、最後の投票をする。棄権が最多なら、誰も追放されない。'),
+      el('li', {}, '右の「自分の記録」には、自分が見たことが時刻つきで残る。選ぶと、話す文に入る。'))),
+    el('section', {}, el('h3', {}, '操作'), el('table', {}, el('tbody', {}, [['W A S D・矢印', '歩く（画面に触れて、引いた方へも歩ける）'], ['E', '作業をする（動くとやめる）'], ['R', '鐘を鳴らす'], ['T', c.field_talk ? '近くの人に話す' : '（立ち話はこの村では使えない）'], ['F', '狼になる・人に戻る（人狼）'], ['Space', '襲う（狼の姿のとき）'], ['M', '地図']].map(([k, v]) => el('tr', {}, el('td', {}, el('b', {}, k)), el('td', {}, v)))))),
+    el('div', {}, btn('閉じる', uncover, 'main'))));
+}
+export { wolfPicture };

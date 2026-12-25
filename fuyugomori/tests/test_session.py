@@ -1,0 +1,109 @@
+"""ボットだけの試合を最後まで回す：決定性・記録・情報が漏れないこと"""
+import json
+from pathlib import Path
+
+import pytest
+
+from fuyugomori.config import make_config
+from fuyugomori.session import Session
+from fuyugomori.words import hm, parse, speak
+
+
+@pytest.fixture(scope="module")
+def played(tmp_path_factory):
+    d = tmp_path_factory.mktemp("run")
+    s = Session(make_config({}), seed=5, run_dir=d / "a")
+    s.run()
+    return s, d / "a"
+
+
+def rows(p: Path) -> list[dict]:
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
+
+
+def test_same_seed_gives_the_same_game(played, tmp_path):
+    s, d = played
+    Session(make_config({}), seed=5, run_dir=tmp_path / "b").run()
+    for name in ("system/truth.jsonl", "system/meetings.jsonl", "system/frames.jsonl"):
+        assert (d / name).read_bytes() == (tmp_path / "b" / name).read_bytes()
+
+
+def test_all_files_are_written(played):
+    s, d = played
+    for f in ("meta.json", "truth.jsonl", "truth.md", "meetings.jsonl", "frames.jsonl", "result.json"):
+        assert (d / "system" / f).stat().st_size > 0
+    for n in s.game.players:
+        assert (d / "agents" / n / "history.log").stat().st_size > 0
+        assert (d / "system" / n / "track.jsonl").stat().st_size > 0
+
+
+def test_a_run_folder_is_never_overwritten(played):
+    with pytest.raises(FileExistsError):
+        Session(make_config({}), seed=5, run_dir=played[1])
+
+
+def test_villager_records_never_name_a_beast_they_could_not_recognise(played):
+    """村人の記録で狼に名前が付くのは、姿を変えるところも見ていたときだけ"""
+    s, d = played
+    g = s.game
+    for n, p in g.players.items():
+        if p.is_wolf:
+            continue
+        mine = rows(d / "system" / n / "history.jsonl")
+        for e in mine:
+            if e["kind"] == "beast" and e["data"]["who"]:
+                assert any(x["kind"] == "change" and x["data"]["who"] == e["data"]["who"] and x["tick"] <= e["tick"] for x in mine)
+            elif e["kind"] == "beast":
+                assert "誰かは分からない" in e["text"] and not any(q in e["text"] for q in g.players)
+
+
+def test_records_hold_only_what_was_in_sight(played):
+    """目撃の行の相手は、その時刻に本当に見えていた人だけ（1 秒ごとの track と照らし合わせる）"""
+    s, d = played
+    for n in s.game.players:
+        track = rows(d / "system" / n / "track.jsonl")
+        ever = {q for t in track for q in t["in_sight"]}
+        for e in rows(d / "system" / n / "history.jsonl"):
+            if e["kind"] == "saw" and e.get("end", e["tick"]) - e["tick"] >= 40:      # 2 秒以上見えていたもの
+                assert e["data"]["who"] in ever
+
+
+def test_meeting_log_goes_only_to_those_who_attended(played):
+    s, d = played
+    dead = {k["victim"] for k in s.game.kills if k["day"] == 1}
+    for n in dead:
+        f = d / "agents" / n / "meetings.log"
+        assert not f.exists() or not f.read_text(encoding="utf-8").strip()
+
+
+def test_villager_bots_do_not_lie_on_purpose(played):
+    s, _ = played
+    for e in s.log:
+        if e["kind"] == "speech" and not s.game.players[e["who"]].is_wolf:
+            assert not any(c.get("lie") for c in e["claims"])
+
+
+@pytest.mark.parametrize("players,wolves", [(3, 1), (6, 1), (12, 3)])
+def test_other_sizes_finish(players, wolves):
+    r = Session(make_config({"players": players, "wolves": wolves}), seed=2).run()
+    assert r["finished"] and r["winner"] in ("wolf", "villager", "")
+
+
+def test_max_days_ends_without_a_winner():
+    r = Session(make_config({"max_days": 1, "day_seconds": 20}), seed=0).run()
+    assert (r["winner"], r["reason"], r["days"]) == ("", "max_days", 1)
+
+
+@pytest.mark.parametrize("tone", ["polite", "plain", "blunt"])
+def test_claims_survive_being_spoken_and_heard(tone):
+    names, places, items = ["アキラ", "イツキ", "カエデ"], ["広場", "桟橋", "祠"], ["水", "薬草"]
+    claims = [dict(k="at", place="広場", t0=600, t1=600), dict(k="did", item="水", place="桟橋", t=630), dict(k="saw", who="イツキ", place="祠", t=660, doing=""),
+              dict(k="body", who="カエデ", place="祠", t=690, est=None), dict(k="change", who="イツキ", place="祠", t=700), dict(k="sus", who="イツキ", why="")]
+    for c in claims:
+        text, _ = speak([c], tone)
+        got = [x for x in parse(text, "アキラ", names, places, items) if x["k"] == c["k"]]
+        assert got and all(got[0].get(k) == c[k] for k in ("who", "place", "t") if k in c), (text, got)
+
+
+def test_times_are_rounded():
+    assert hm(8 * 60) == "朝いちばん" and hm(10 * 60 + 24) == "10時20分ごろ"

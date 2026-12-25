@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>冬ごもりの村</title>
+<meta name="description" content="雪に閉ざされる村で、冬支度をしながら人狼を探す 2D のゲーム">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23161a3a'/%3E%3Cpath d='M7 25 9 9l5 5h4l5-5 2 16-9 3z' fill='%23474660'/%3E%3Ccircle cx='12.500' cy='18' r='1.800' fill='%23ffcf5a'/%3E%3Ccircle cx='19.500' cy='18' r='1.800' fill='%23ffcf5a'/%3E%3C/svg%3E">
+<!-- 書体は、つながらない所では入れない（端末の書体で表示する） -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Yuji+Syuku&family=Zen+Maru+Gothic:wght@500;700&display=swap" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body data-screen="loading">
+<canvas id="view" aria-label="村の様子"></canvas>
+<div id="stick" hidden><i></i></div>
+
+<main id="loading" class="screen"><h1 class="title">冬ごもりの村</h1><p id="loading-text" role="status">支度をしています</p></main>
+<main id="lobby" class="screen"></main>
+
+<div id="hud" class="screen">
+  <div class="hud-tl">
+    <div id="clock" class="slab"><div class="sun"><i></i></div><div><b id="day"></b><span id="time"></span></div><span id="place"></span></div>
+    <div id="chores" class="slab"></div>
+    <div id="roster" class="slab"></div>
+  </div>
+  <div class="hud-tr">
+    <div class="tools"><button id="btn-map" class="tool" type="button">地図 <kbd>M</kbd></button><button id="btn-sound" class="tool" type="button" aria-pressed="true">音</button><button id="btn-pause" class="tool" type="button">一時停止</button><button id="btn-quit" class="tool" type="button">やめる</button></div>
+    <button id="mini" class="slab" type="button" aria-label="地図を開く"><canvas></canvas></button>
+  </div>
+  <div id="notes" class="slab"></div>
+  <div id="feed" class="slab"></div>
+  <div id="acts"></div>
+  <form id="saybar" class="slab" hidden><input id="say" type="text" maxlength="60" autocomplete="off" placeholder="近くの人に話す（5 ユニット先まで聞こえる）" aria-label="立ち話"><button type="submit">話す</button></form>
+  <div id="speed" class="slab"></div>
+  <div id="player" class="slab"></div>
+</div>
+
+<section id="meeting" class="screen" aria-label="寄り合い"></section>
+<section id="over" class="screen" aria-label="結果"></section>
+<div id="bigmap" class="cover" hidden><div class="sheet"><header><h2>村の地図</h2><button type="button" class="tool" data-close>閉じる</button></header><canvas></canvas></div></div>
+<div id="cover" class="cover" hidden></div>
+<div id="banner" role="status"></div>
+<div id="toasts" role="status"></div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

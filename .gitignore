@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# API キー
+.env
+
+# 試合の記録
+runs_fuyugomori/
+
+# ブラウザだけで動く版と、その材料
+/site/
+/package/
+pyodide-*.tgz

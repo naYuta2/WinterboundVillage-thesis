@@ -1,0 +1,125 @@
+# 冬ごもりの村（1文字 = 1マス = 1ユニット = キャラの全長）
+# 地形： # 壁  T 木  R 岩  H 背の高い物（どれも通れない・見通せない）  b 低い物  ~ 水（どちらも通れないが、見通せる）
+#        . 雪  , 踏み固めた道  = 橋・桟橋  _ 床（どれも歩ける）
+[terrain]
+TTTTTTTTTTTTTTT~~TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+TTTTTTTTTTTTTTT~~TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+TTTTTTTT....TTT~~TTTT.TT..TTTTTTTTTTTTTTTTTTTTTTT.TT.TTTT...TT
+TT.......T.....~~.T......#############..######.T..T..##b#.T.TT
+TT....R...T..T.~~..T..T..#__________H#..#b__b#.......#__#b..TT
+TT.T.R.....H...~~......T.#__H_____H__#..#____#.,,.T........TTT
+T...........T..~~.T......#___________#..#____#.,,,,,,,,.....TT
+TT....b........~~........______b_____#..#____#.,,,,,,,,...T.TT
+TT....,,,,,,,,,==,,,,,,,,____________#..##__##.,,R.T...R....TT
+T..T..,,,,,,,,,==,,,,,,,,#__H_____H__#....,,,..,,...T....T...T
+TT.............~~...,,R..#___________#..T.,,,.T,,...........TT
+TT..T....T.T...~~.T.,,...#####___#####.T..,,,R.,,.########..TT
+TT....T.....T..~~...,,.T......,,,..........,,..,,.#_____b#.TTT
+TTT............~~T..,,....T...,,,..T.T..T..,,,,,,,_______#..TT
+TT.............~~..R,,.T....T.,,,.....T....,,,,,,,___H___#...T
+TT...########..~~...,,..R.....,,,..........,,.....#_____H#.TTT
+TT.T.#______#..~~...,,........,,,......T.T.,,.T...########..TT
+TT...#_b___b#T.~~T..,,T...,,,,,,,,,,,......,,..T.T...........T
+T....#___H__#..~~.T.,,....,,,,,,,,,,,..R.T.,,.T.....T...T....T
+TT...#______#..~~...,,..,,,,,,,,,,b,,,,....,,...............TT
+TTT..###__###..~~...,,..,,,,,,,,,,,,,,,,,,,,,,,,,.#########..T
+TT......,,,,,,,==,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,.#_______#..T
+TT......,,,,,,,==,,,,,,,,,,,b,,,,,,,,,,....,,.....#___b___#.TT
+T..T...R.......~~..,,.....,,,,,,,,,,,...T..,,,,,,,________#..T
+T.....T...T....~~T.,,R.T..,,,,,,,,,,,......,,,,,,,___HH___#.TT
+T...........T..~~.T,,.................T..T.,,.....#______b#..T
+TT..T...T......~~..,,..T.,,.....,,.....T...,,.T...#########.TT
+TT............~~~T.,,....,,.T.T.,,.T.,,....,,...T...........TT
+TT.T~~~~~~~~~~~~~..,,,bbb,,,,,,,,,,,,,,,,,,,,,,,,,,,,,T..T..TT
+TT..~~~~~~~~~~~~~..,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,.......T
+TT~~~~~~~~~~~~~~~.T,,.###__####.,,###__####,,.......,,...T..TT
+TT~~~~~~~~~~~~~~~..,,.#b______#T,,#b_____b#,,.T.####__###....T
+TT~~~~~~~==~~b~~~..,,.#_______#.,,#_______#,,...#b_____b#..TTT
+TT~~~~~~b=========,,,,#___H___#b,,____HH__#,,...#_______#...TT
+TT~~~~~~~=========,,,,#____HH__,,,___H____#,,,,,____HH__#...TT
+TT~~~~~~~==~~~~~~.....#________,,,#______H#,,,,,________#.T..T
+TT~~~~~~~~~~~~~~~..T..#b______#...#########.T...#______H#...TT
+TT~~~~~~~~~~~~~~......#########.................#########....T
+TT~~~~~~~~~~~~~.....T...........TT......T.....T............T.T
+TTTT~~~~~~~~~TTT..T....T...T...T....T......T...T..T...T......T
+TTTT~~~~~~~TTTTTTTT.T...TT.T..TTT....T.TT.TTT..T.TTTTT...T..TT
+TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+[places]
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffgggggggggggggg
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffhhhhhhhhhhhhhh
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffhhhhhhhhhhhhhh
+aaaaaaaaaaaaaaannnnnnnnnndddddddddddddffffffffffhhhhhhhhhhhhhh
+bbbbbbbbbbbbbbbnnnnnnnnnndddddddddddddxxxxxxxxxxhhhhhhhhhhhhhh
+bbbbbbbbbbbbbbbnnnnnnnnnndddddddddddddxxxxxxxxxxhhhhhhhhhhhhhh
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxhhhhhhhhhhhhhh
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxhhhhhhhhhhhhhh
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxhhhhhhhhhhhhhh
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxhhhhhhhhhhhhhh
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxiiiiiiiiiiiiii
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxiiiiiiiiiiiiii
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxiiiiiiiiiiiiii
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxiiiiiiiiiiiiii
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxiiiiiiiiiiiiii
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxiiiiiiiiiiiiii
+bbbbbbbbbbbbbbbvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxiiiiiiiiiiiiii
+cccccccccccccccvvvvvvvveeeeeeeeeeeeeeeeexxxxxxxxiiiiiiiiiiiiii
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkkxxxiiiiiiiiiiiiii
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkkxxxiiiiiiiiiiiiii
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+cccccccccccccccccccccjjjjjjjjjjjkkkkkkkkkkkkklllllllllllllllll
+[legend]
+{
+ "places": {"a": "伐採場", "b": "水車小屋", "c": "桟橋", "d": "集会所", "e": "広場", "f": "見張り台", "g": "祠", "h": "薬師の家", "i": "鍛冶場", "j": "牧舎", "k": "食料庫", "l": "機織り小屋", "n": "北の道", "v": "西の道", "x": "東の道"},
+ "stations": {
+  "chop": {"x": 6, "y": 7, "place": "伐採場", "label": "伐採台"},
+  "kiln": {"x": 11, "y": 5, "place": "伐採場", "label": "炭焼き窯"},
+  "millstone": {"x": 7, "y": 17, "place": "水車小屋", "label": "石臼"},
+  "waterwheel": {"x": 11, "y": 17, "place": "水車小屋", "label": "水車の軸"},
+  "net": {"x": 8, "y": 33, "place": "桟橋", "label": "網"},
+  "mooring": {"x": 13, "y": 32, "place": "桟橋", "label": "舟のもやい"},
+  "hearth": {"x": 31, "y": 7, "place": "集会所", "label": "囲炉裏"},
+  "bedding": {"x": 36, "y": 4, "place": "集会所", "label": "寝具棚"},
+  "well": {"x": 28, "y": 22, "place": "広場", "label": "井戸"},
+  "beacon": {"x": 44, "y": 4, "place": "見張り台", "label": "かがり火の台"},
+  "herbs": {"x": 57, "y": 4, "place": "祠", "label": "雪下の薬草"},
+  "altar": {"x": 55, "y": 3, "place": "祠", "label": "祭壇"},
+  "mortar": {"x": 56, "y": 12, "place": "薬師の家", "label": "薬研"},
+  "medicine": {"x": 56, "y": 15, "place": "薬師の家", "label": "薬棚"},
+  "anvil": {"x": 54, "y": 22, "place": "鍛冶場", "label": "金床"},
+  "coalbin": {"x": 57, "y": 25, "place": "鍛冶場", "label": "炭置き場"},
+  "trough": {"x": 23, "y": 36, "place": "牧舎", "label": "水桶"},
+  "sheep": {"x": 23, "y": 31, "place": "牧舎", "label": "羊の囲い"},
+  "shelf": {"x": 41, "y": 35, "place": "食料庫", "label": "食料棚"},
+  "oil": {"x": 41, "y": 31, "place": "食料庫", "label": "油樽"},
+  "mochi": {"x": 35, "y": 31, "place": "食料庫", "label": "餅の箱"},
+  "spindle": {"x": 49, "y": 32, "place": "機織り小屋", "label": "糸車"},
+  "loom": {"x": 55, "y": 36, "place": "機織り小屋", "label": "織り機"},
+  "ropes": {"x": 55, "y": 32, "place": "機織り小屋", "label": "縄ない場"}
+ },
+ "bells": [
+  {"id": "bell_plaza", "x": 34, "y": 19, "place": "広場", "label": "広場の鐘"},
+  {"id": "bell_tower", "x": 41, "y": 4, "place": "見張り台", "label": "見張り台の鐘"},
+  {"id": "bell_barn", "x": 31, "y": 33, "place": "牧舎", "label": "牧舎の鐘"}
+ ],
+ "seats": [[29.5, 7.5], [29.5, 5.5], [31.5, 5.1], [33.5, 5.5], [33.5, 7.5], [33.5, 9.5], [31.5, 9.9], [29.5, 9.5], [28.1, 8.7], [34.9, 8.7], [34.9, 6.3], [28.1, 6.3]]
+}

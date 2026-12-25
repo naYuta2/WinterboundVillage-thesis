@@ -1,0 +1,173 @@
+"""ルール：勝敗・支度・人狼・鐘・視野"""
+import math
+
+import pytest
+
+from fuyugomori.config import make_config
+from fuyugomori.game import Command, Game
+
+from .conftest import put, run, to_beast
+
+PLAZA = (31.0, 21.0)
+
+
+def test_one_unit_is_one_body_and_default_sight():
+    c = make_config({})
+    assert (c.sight_villager, c.sight_wolf) == (5, 8)
+
+
+def test_wolf_sees_farther_than_villager(make_game):
+    g = make_game()
+    put(g, アキラ=PLAZA, イツキ=(PLAZA[0] - 6, PLAZA[1]))
+    assert "イツキ" in g.players["アキラ"].seen.people          # 6 ユニット：人狼（8）には見える
+    assert "アキラ" not in g.players["イツキ"].seen.people       # 村人（5）には見えない
+
+
+def test_villagers_win_when_every_chore_is_done(make_game):
+    g = make_game(chores=1, day_seconds=600)
+    for n in ("イツキ", "カエデ", "シオン"):
+        p = g.players[n]
+        for kind, act in (("src", "pick"), ("dst", "drop")):
+            s = g.village.stations[getattr(p.chores[0].kind, kind)]
+            p.x, p.y = g.village.beside(s, p.x, p.y)
+            assert g.phase == "day"
+            g.step({n: Command(act="work")})
+            run(g, 85)
+    assert (g.phase, g.winner, g.win_reason) == ("over", "villager", "chores")
+
+
+def test_moving_cancels_work(make_game):
+    g = make_game()
+    p = g.players["イツキ"]
+    s = g.village.stations[p.chores[0].kind.src]
+    p.x, p.y = g.village.beside(s, p.x, p.y)
+    g.step({"イツキ": Command(act="work")})
+    assert p.work
+    run(g, 5, イツキ=dict(mx=1.0))
+    assert not p.work and p.chores[0].stage == "todo"
+
+
+def test_wolf_chores_do_not_count(make_game):
+    g = make_game()
+    p = g.players["アキラ"]
+    c = p.chores[0]
+    for spot in (c.kind.src, c.kind.dst):
+        s = g.village.stations[spot]
+        p.x, p.y = g.village.beside(s, p.x, p.y)
+        g.step({"アキラ": Command(act="work", target=c.id)})
+        run(g, 85)
+    assert c.stage == "done" and g.progress()[0] == 0 and g.ledger_counts() == {}
+
+
+def test_attack_needs_beast_form_and_range(make_game):
+    g = make_game()
+    put(g, アキラ=PLAZA, イツキ=(PLAZA[0] + 1, PLAZA[1]), カエデ=(6, 9), シオン=(6, 9))
+    g.step({"アキラ": Command(act="attack")})
+    assert g.players["イツキ"].alive                            # 人の姿では襲えない
+    to_beast(g, "アキラ")
+    g.step({"アキラ": Command(act="attack")})
+    assert not g.players["イツキ"].alive and [b.victim for b in g.bodies] == ["イツキ"]
+    put(g, カエデ=(g.players["アキラ"].x + .5, g.players["アキラ"].y))
+    run(g, 20)
+    g.step({"アキラ": Command(act="attack")})
+    assert g.players["カエデ"].alive                            # 1 度に 1 人
+
+
+def test_no_attack_through_a_wall(make_game):
+    g = make_game(attack_range=3.0)
+    # 薬師の家の壁をはさんで立つ
+    v = g.village
+    a, b = next(((x + .5, y - .5), (x + .5, y + 1.5)) for y in range(1, v.h - 1) for x in range(1, v.w)
+                if v.terrain[y][x] == "#" and not v.solid(x, y - 1) and not v.solid(x, y + 1))
+    put(g, アキラ=(6, 9), イツキ=(30, 21), カエデ=(30, 21), シオン=(30, 21))
+    to_beast(g, "アキラ")
+    put(g, アキラ=a, イツキ=b)
+    assert math.dist(a, b) <= 3 and g.prey(g.players["アキラ"]) is None
+
+
+def test_wolves_win_on_parity(make_game):
+    g = make_game()
+    for n in ("イツキ", "カエデ"):
+        wolf = g.players["アキラ"]
+        put(g, アキラ=PLAZA, **{n: (PLAZA[0] + .8, PLAZA[1])}, シオン=(6, 9))
+        if wolf.form != "beast":
+            to_beast(g, "アキラ")
+        wolf.fed = False
+        run(g, 25)
+        g.step({"アキラ": Command(act="attack")})
+    assert (g.winner, g.win_reason) == ("wolf", "kill")          # 人狼 1・村人 1
+
+
+def test_exile_of_all_wolves_wins(make_game):
+    g = make_game(day_seconds=20)
+    run(g, 20 * 20)
+    assert g.phase == "meeting"
+    g.close_meeting("アキラ")
+    assert (g.winner, g.win_reason) == ("villager", "exile")
+
+
+def test_day_always_ends_in_a_meeting(make_game):
+    g = make_game(day_seconds=20)
+    run(g, 20 * 20 - 1)
+    assert g.phase == "day"
+    g.step({})
+    assert g.phase == "meeting" and g.call["reason"] == "dusk" and g.clock() == "16:00"
+
+
+def test_bell_needs_evidence(make_game):
+    g = make_game()
+    bell = g.village.bells[0]
+    put(g, イツキ=g.village.beside(bell, 31, 21), アキラ=(6, 9), カエデ=(6, 9), シオン=(6, 9))
+    run(g, 60, イツキ=dict(act="ring"))
+    assert g.phase == "day"                                    # 何も見ていなければ鳴らせない
+    g.players["イツキ"].evidence.append(("body", "カエデ"))
+    run(g, 60, イツキ=dict(act="ring"))
+    assert g.phase == "meeting" and g.call["caller"] == "イツキ"
+
+
+def test_beast_is_anonymous_but_changing_is_not(make_game):
+    g = make_game(day_seconds=600)
+    put(g, アキラ=PLAZA, イツキ=(PLAZA[0] + 3, PLAZA[1]), カエデ=(6, 9), シオン=(6, 9))
+    to_beast(g, "アキラ")
+    seen = [(e["kind"], e["data"].get("who")) for e in g.memories["イツキ"].entries if e["kind"] in ("change", "beast")]
+    assert ("change", "アキラ") in seen                        # 変わるところを見れば、名前まで分かる
+    g2 = make_game(day_seconds=600)
+    put(g2, アキラ=(6, 9), イツキ=(31, 21), カエデ=(31, 21), シオン=(31, 21))
+    to_beast(g2, "アキラ")
+    put(g2, アキラ=(33, 21))
+    beast = [e for e in g2.memories["イツキ"].entries if e["kind"] == "beast"]
+    assert beast and beast[0]["data"]["who"] == ""
+    assert "アキラ" not in g2.memories["イツキ"].text(beast[0])
+
+
+def test_chores_of_the_dead_are_inherited(make_game):
+    g = make_game(day_seconds=20)
+    total = g.progress()[1]
+    run(g, 20 * 20)
+    g.close_meeting("イツキ")
+    assert g.phase == "day" and g.progress()[1] == total
+    left = [c for p in g.villagers(alive=True) for c in p.chores]
+    assert len(left) == total and sum(c.inherited_from == "イツキ" for c in left) == 5
+
+
+def test_talk_reaches_only_nearby(make_game):
+    g = make_game()
+    put(g, イツキ=PLAZA, カエデ=(PLAZA[0] + 4, PLAZA[1]), シオン=(6, 9), アキラ=(6, 9))
+    run(g, 25)
+    g.step({"イツキ": Command(say="水をくんでくる")})
+    ev = next(e for e in g.events if e["kind"] == "talk")
+    assert ev["heard"] == ["カエデ"]
+    assert not any(e["kind"] == "heard" for e in g.memories["シオン"].entries)
+
+
+@pytest.mark.parametrize("bad", [{"players": 4, "wolves": 2}, {"players": 13}, {"wolves": 0}, {"day_seconds": 5}, {"なぞ": 1}])
+def test_unplayable_settings_are_refused(bad):
+    with pytest.raises(ValueError):
+        make_config(bad)
+
+
+def test_same_seed_same_roles():
+    c = make_config({})
+    a, b = Game(c, seed=7), Game(c, seed=7)
+    assert {n: p.role for n, p in a.players.items()} == {n: p.role for n, p in b.players.items()}
+    assert [c.kind.item for p in a.players.values() for c in p.chores] == [c.kind.item for p in b.players.values() for c in p.chores]
