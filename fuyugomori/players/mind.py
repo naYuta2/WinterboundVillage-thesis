@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 ROADS = ("北の道", "西の道", "東の道")
 WINDOW = 25.0          # 亡くなったころの前後（村の時計の分）
+ALIBI = 0.28           # アリバイのない人を、どれだけ強く疑うか（ボットの村人の強さ。0 なら消去法を使わない）
 
 
 class Mind:
@@ -40,6 +41,7 @@ class Mind:
 
     def _reset(self) -> None:
         self.read = 0
+        self.deduced = False
         self.presence: dict[str, list[tuple[float, float, str, str]]] = defaultdict(list)   # 人 → (t0, t1, 場所, 言った人)
         self.bodies: dict[str, dict] = {}
         self.dids: list[tuple[str, str]] = []
@@ -47,7 +49,7 @@ class Mind:
         self.voiced: set[tuple] = set()
         self.asked: set[str] = set()
         self.room: dict[str, set[str]] = defaultdict(set)       # 疑われている人 → 疑いを口にした人
-        self.named: dict[str, str] = {}                          # 「変身を見た」と名指しした人 → 相手
+        self.named: dict[str, str] = {}                          # 「襲うところ（変身）を見た」と名指しした人 → 相手
         self.against_me: list[str] = []
         self.told: set[tuple] = set()                            # もう誰かが言った疑いのわけ（同じことを繰り返さない）
 
@@ -96,11 +98,19 @@ class Mind:
             if e["kind"] == "body" or (e["kind"] == "kill" and self.v.is_wolf):
                 est = d.get("est") if e["kind"] == "body" else self.v.minutes_at(e["tick"])
                 self._body(d["victim"], d.get("where") or e["place"], est if est is not None else self.v.minutes_at(e["tick"]))
+            elif e["kind"] == "attack":
+                self._body(d["victim"], d["where"], self.v.minutes_at(e["tick"]))
             elif e["kind"] == "beast" and not d["who"]:
                 t = self.v.minutes_at(e["tick"])
                 for n in self.others():
                     if any(p == d["path"][0][1] for _, _, p in self.sightings(n, t - 15, t + 25)):
                         self.bump(n, 0.12)
+            elif e["kind"] == "paw" and d["fresh"] and not self.v.is_wolf:       # 新しい狼の足跡：少し前にそこを通った人
+                sec = 480 / self.v.cfg.day_seconds
+                t = self.v.minutes_at(e["tick"])
+                for n in self.others():
+                    if any(p == d["where"] for _, _, p in self.sightings(n, t - 15 * sec, t - 2 * sec)):
+                        self.reason(n, 0.2, dict(k="sus", who=n, why="trail", place=d["where"], t=t))
 
     def _body(self, victim: str, place: str, est: float) -> None:
         if victim in self.bodies or not place:
@@ -109,7 +119,8 @@ class Mind:
         for n in self.others():
             for t0, t1, p in self.sightings(n, est - WINDOW, est + WINDOW):
                 if p == place:
-                    self.reason(n, 0.28, dict(k="sus", who=n, why="near", victim=victim, place=place, t=max(t0, est - WINDOW)))
+                    both = any(q == place for _, _, q in self.sightings(victim, est - 2 * WINDOW, est + WINDOW))      # 亡くなる前の人と一緒にいた
+                    self.reason(n, 0.4 if both else 0.28, dict(k="sus", who=n, why="with" if both else "near", victim=victim, place=place, t=max(t0, est - WINDOW)))
                     break
                 if self.far(p, place, max(0.0, t0 - est, est - t1) + 10):
                     self.bump(n, -0.2)
@@ -144,7 +155,7 @@ class Mind:
             est = c.get("est") or c.get("t")
             if est is not None and c.get("place"):
                 self._body(c["who"], c["place"], est)
-        elif k == "change":
+        elif k in ("attack", "change"):
             self.named[by] = c["who"]
             self.room[c["who"]].update({by, by + "!"})
             if c["who"] == me:
@@ -152,6 +163,8 @@ class Mind:
                 self.reason(by, 0.7, dict(k="sus", who=by, why="accuser"))
             else:
                 self.bump(c["who"], 0.55 * self.cred(by))
+                if k == "attack" and c.get("place") and c.get("t") is not None:
+                    self._body(c["victim"], c["place"], c["t"])
         elif k == "sus":
             self.room[c["who"]].add(by)
             self.told.add((c["who"], c.get("why"), c.get("item")))
@@ -222,6 +235,32 @@ class Mind:
                 elif self.far(place, b["place"], abs(t - b["est"]) + 10):
                     self.bump(who, -0.1 * self.cred(by))
 
+    def deduce(self) -> None:
+        """証言が出そろったら：亡くなったころ、別の場所にいたと言える人を外し、残った人への疑いを強める"""
+        if self.deduced:
+            return
+        self.deduced = True
+        left = self.v.cfg.wolves - sum(r == "wolf" for r in self.v.exiled.values())
+        for b in self.bodies.values():
+            est = b["est"]
+
+            def away(a: float, e: float, p: str) -> bool:
+                gap = max(0.0, a - est, est - e)
+                return gap <= 20 and self.far(p, b["place"], gap + 8)
+
+            open_ = []
+            for n in self.others():
+                seen = any(away(*s) for s in self.sightings(n, est - 20, est + 20))
+                told = any(w != n and self.cred(w) > 0.6 and away(a, e, p) for a, e, p, w in self.presence[n])
+                if seen or told:
+                    self.bump(n, -0.25 * ALIBI if seen else -0.17 * ALIBI)
+                else:
+                    open_.append(n)
+            p = min(0.7, left / max(1, len(open_)))
+            for n in open_:
+                if p > self.prior:
+                    self.reason(n, ALIBI * (p - self.prior), dict(k="sus", who=n, why="alibi", victim=next(v for v, x in self.bodies.items() if x is b), t=est))
+
     def close(self, meeting: "Meeting") -> None:
         """結果が出たあと：追放された人の役職から、誰の話が正しかったかを見直す"""
         out = meeting.exiled
@@ -281,11 +320,13 @@ class Mind:
         return sorted(rows[:limit], key=lambda c: c.get("t", c.get("t0")))
 
     def _facts(self) -> list[dict]:
-        """見つけた亡骸・狼・足跡"""
+        """襲うところ・見つけた亡骸・狼・足跡"""
         out = []
         for e in self.m.today():
             d, t = e["data"], self.v.minutes_at(e["tick"])
-            if e["kind"] == "change" and not d["mate"]:
+            if e["kind"] == "attack" and not d["mate"]:
+                out.append((0, dict(k="attack", who=d["who"], victim=d["victim"], place=d["where"], t=t)))
+            elif e["kind"] == "change" and not d["mate"]:
                 out.append((0, dict(k="change", who=d["who"], place=d["where"], t=t)))
             elif e["kind"] == "body":
                 out.append((1, dict(k="body", who=d["victim"], place=d["where"], t=t, est=d["est"])))
@@ -322,6 +363,7 @@ class Mind:
         return self.truthful()
 
     def discuss(self) -> Speech:
+        self.deduce()
         top = self.suspects()
         for n in top[:2]:
             for _, c in sorted(self.reasons[n], key=lambda r: -r[0]):
@@ -382,6 +424,7 @@ class Mind:
         options = [n for n in ask.options if n]
         if not options:
             return ""
+        self.deduce()
         best = max(options, key=lambda n: (self.sus.get(n, 0), self.rng.random()))
         alive = len(self.v.known_alive)
         wolves = self.v.cfg.wolves - sum(r == "wolf" for r in self.v.exiled.values())
@@ -404,7 +447,10 @@ class WolfMind(Mind):
         self.cover = self._make_cover()
 
     def _windows(self) -> list[tuple[float, float, str]]:
-        """今日、狼の姿でいた時間（少し前後に広げる）と、襲った場所"""
+        """今日、襲っていた時間（近づいて、離れるまで。狼に変わるルールなら、狼の姿でいた時間）と、襲った場所"""
+        if not self.v.cfg.beast_form:
+            kills = [(self.v.minutes_at(e["tick"]), e["place"]) for e in self.m.today() if e["kind"] == "kill"]
+            return [(t - 20, t + 12, p) for t, p in kills]
         out, start = [], None
         place = ""
         for e in self.m.today():

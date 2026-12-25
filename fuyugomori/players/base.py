@@ -142,7 +142,7 @@ class View:
     @property
     def known_alive(self) -> list[str]:
         """自分の知るかぎり生きている人（点呼と、自分が見た亡骸から）"""
-        found = {e["data"]["victim"] for e in self.memory.entries if e["kind"] in ("body", "kill")}
+        found = {e["data"]["victim"] for e in self.memory.entries if e["kind"] in ("body", "attack", "kill")}
         return [n for n in self._g.publicly_alive() if n not in found]
 
     @property

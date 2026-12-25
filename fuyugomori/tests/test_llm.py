@@ -120,15 +120,22 @@ def test_villager_is_not_told_who_the_wolf_is(make_game):
     assert "人狼のアキラ" in wolf and "仲間はいない" in wolf and "{{" not in wolf and "[[" not in wolf
 
 
+@pytest.mark.parametrize("beast", [False, True])
+def test_rules_in_the_prompt_match_the_setting(make_game, beast):
+    make = llm_factory("all", LlmSettings(base_url="http://127.0.0.1:9"))
+    text = make(View(make_game(beast_form=beast), "イツキ")).system
+    assert ("人の姿のまま" in text) != beast and ("狼の姿になれる" in text) == beast and "[[" not in text
+
+
 def test_options_follow_the_situation(make_game):
     g = make_game()
     put(g, アキラ=(31, 21), イツキ=(33, 21), カエデ=(6, 9), シオン=(6, 9))
     make = llm_factory("all", LlmSettings(base_url="http://127.0.0.1:9"))
     wolf, crew = make(View(g, "アキラ")), make(View(g, "イツキ"))
     dos = lambda c: {(d, t) for d, t, _ in c._options()}
-    assert not any(d == "attack" for d, _ in dos(wolf))            # 朝のうちは、まだ狼になれない
+    assert not any(d == "attack" for d, _ in dos(wolf))            # 朝のうちは、まだ襲えない
     g.players["アキラ"].cooldown = 0
-    assert ("attack", "イツキ") in dos(wolf) and ("attack", "カエデ") not in dos(wolf)
+    assert ("attack", "イツキ") in dos(wolf) and ("attack", "カエデ") not in dos(wolf) and ("change", "") not in dos(wolf)
     assert not {d for d, _ in dos(crew)} & {"attack", "change", "ring"}
     g.players["イツキ"].evidence.append(("body", "カエデ"))
     assert ("ring", "") in dos(crew)

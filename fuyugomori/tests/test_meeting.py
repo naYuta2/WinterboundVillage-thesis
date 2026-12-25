@@ -4,7 +4,7 @@ import pytest
 from fuyugomori.game import Command
 from fuyugomori.meeting import Meeting, Speech
 
-from .conftest import put, run, to_beast
+from .conftest import put, run
 
 
 @pytest.fixture
@@ -126,7 +126,7 @@ def test_place_of_the_body_is_told_only_when_configured(make_game):
     for tell in (False, True):
         g = make_game(day_seconds=20, announce_body_place=tell)
         put(g, アキラ=(31, 21), イツキ=(31.8, 21), カエデ=(6, 9), シオン=(6, 9))
-        to_beast(g, "アキラ")
+        g.players["アキラ"].cooldown = 0
         g.step({"アキラ": Command(act="attack")})
         run(g, 20 * 20)
         text = "\n".join(Meeting(g).facts())

@@ -21,7 +21,7 @@ const app = window.fuyu = {
 };
 const scene = app.scene = new Scene($('view'));
 const keys = new Set();
-let sent = '', sentAt = 0, stick = null, seenEvidence = 0, dawn = null;
+let sent = '', sentAt = 0, stick = null, seenEvidence = 0, sawKill = -1e9, dawn = null;
 
 function show(name) {
   app.screen = name; document.body.dataset.screen = name;
@@ -51,7 +51,7 @@ const on = {
       const wolf = m.role === 'wolf';
       if (m.back) { uncover(); toast(`${m.seat}の席に戻りました。あなたは${ROLE[m.role]}です`, false, 5000); return; }
       cover(el('div', { class: 'card' }, wolf ? wolfPicture() : portrait(m.seat), el('p', {}, `${m.seat}、あなたは`), el('h2', { class: wolf ? 'wolfish' : '' }, ROLE[m.role]),
-        el('p', {}, wolf ? (m.mates.length ? `仲間は${m.mates.join('と')}。村人のふりをしながら、狼になって村人を襲う。` : '仲間はいない。村人のふりをしながら、狼になって村人を襲う。') : '支度の品を運びながら、村にまぎれた人狼を見つける。'),
+        el('p', {}, wolf ? `${m.mates.length ? `仲間は${m.mates.join('と')}` : '仲間はいない'}。村人のふりをしながら、${m.config.beast_form ? '狼になって村人を襲う。' : '人目のない所で村人を襲う。襲うところを見られると、正体が知られる。'}` : '支度の品を運びながら、村にまぎれた人狼を見つける。'),
         btn('村へ出る', () => { uncover(); app.send({ t: 'skip' }); }, 'main'))).className = wolf ? 'cover red' : 'cover';
     }
   },
@@ -59,7 +59,7 @@ const on = {
     if (app.screen !== 'play') show('play');
     if (!app.snap || app.snap.day !== s.day) newDay(s.day);
     app.snap = s; scene.snap(s, app.seat); app.clock(s.day, s.min, s.left); $('place').textContent = s.place;
-    if (s.me.ev > seenEvidence && app.game.role !== 'wolf') { toast(s.b.length ? '亡骸を見つけた。鐘を鳴らせば全員が集まる' : '狼を見た。鐘を鳴らせば全員が集まる', true, 5200); }
+    if (s.me.ev > seenEvidence && app.game.role !== 'wolf' && performance.now() - sawKill > 1000) { toast(s.b.length ? '亡骸を見つけた。鐘を鳴らせば全員が集まる' : '狼を見た。鐘を鳴らせば全員が集まる', true, 5200); }
     seenEvidence = s.me.ev;
     scene.bells = s.me.ev > 0 && app.game.role !== 'wolf';
     if (s.left <= 20 && app.warned !== s.day) { app.warned = s.day; toast('もうすぐ日が沈む。沈めば寄り合いになる'); }
@@ -85,11 +85,11 @@ const on = {
     play(m.kind); if (scene.me) scene.float(scene.me.x, scene.me.y, m.kind === 'pick' ? `${m.item}を手に入れた` : `${m.item}を納めた`, '#ffe08a');
   },
   kill(m) {
-    play('kill'); scene.flash = 1;
+    play('kill'); scene.flash = m.you || m.mine ? 1 : .6; scene.slash(m.x, m.y);
     if (m.you) {
       app.dead = true; keys.clear();
-      cover(el('div', { class: 'card' }, wolfPicture(), el('h2', {}, '襲われた'), el('p', {}, 'あなたの冬は、ここで終わった。このあとは、全員の正体を知ったうえで見届ける。'), btn('見届ける', uncover, 'main'))).className = 'cover red';
-    } else if (app.screen === 'watch') feed(`${m.victim}が襲われた`, true); else toast(m.mine ? `${m.victim}を襲った` : `${m.victim}が狼に襲われた`, true, 5000);
+      cover(el('div', { class: 'card' }, wolfPicture(), el('h2', {}, m.by ? `${m.by}に襲われた` : '襲われた'), el('p', {}, 'あなたの冬は、ここで終わった。このあとは、全員の正体を知ったうえで見届ける。'), btn('見届ける', uncover, 'main'))).className = 'cover red';
+    } else if (app.screen === 'watch') feed(`${m.victim}が襲われた`, true); else { sawKill = performance.now(); toast(m.mine ? `${m.victim}を襲った` : m.by ? `${m.by}が${m.victim}を襲った！${app.game.role === 'wolf' ? '' : ' 鐘を鳴らせば全員が集まる'}` : `${m.victim}が狼に襲われた`, true, 5000); }
   },
   dawn(m) { dawn = m; },
   meeting_open() { play('bell'); scene.ring = 1; uncover(); },
@@ -143,7 +143,7 @@ function actions() {
   for (const k of Object.keys(A)) delete A[k];
   if (app.dead || !app.seat || app.screen === 'watch') return;
   const add = (id, key, label, run, cls = '') => { const t = el('span', {}, label), f = el('i', { class: 'fill' }); A[id] = { b: btn([f, t, el('kbd', {}, key)], run, 'act ' + cls, { disabled: true }), t, f }; box.append(A[id].b); };
-  if (app.game.role === 'wolf') { add('attack', 'Space', '襲う', () => act('attack'), 'red'); add('change', 'F', '狼になる', () => act('change'), 'red'); }
+  if (app.game.role === 'wolf') { add('attack', 'Space', '襲う', () => act('attack'), 'red'); if (app.game.config.beast_form) add('change', 'F', '狼になる', () => act('change'), 'red'); }
   add('work', 'E', '作業', () => act('work')); add('ring', 'R', '鐘', () => act('ring'), 'red');
   if (app.game.config.field_talk) { add('talk', 'T', '話す', talk); A.talk.b.disabled = false; }
 }
@@ -156,6 +156,7 @@ function updateActions(s) {
   if (A.ring) A.ring.b.hidden = n.ring === undefined && !(w?.[0] === 'ring');
   if (app.game.role === 'wolf') {
     const c = app.game.config;
+    if (!c.beast_form) { const wait = m.cd > 0; setAct('attack', !!n.prey, wait ? `次に襲えるまで ${Math.ceil(m.cd)}` : n.prey ? `${n.prey}を襲う` : '襲う', wait ? m.cd / c.cooldown_seconds : 0); return; }
     setAct('attack', !!n.prey, n.prey ? `${n.prey}を襲う` : '襲う'); A.attack.b.hidden = m.form !== 'beast';
     if (m.form === 'beast') setAct('change', false, `人に戻る（${Math.ceil(m.fl)}）`, m.fl / c.beast_seconds, true);
     else if (m.form !== 'human') setAct('change', false, '変わっている');
@@ -224,7 +225,7 @@ addEventListener('keydown', e => {
   if (e.repeat || !['play', 'watch'].includes(app.screen)) return;
   if (e.code === 'KeyM') return toggleMap();
   if (!$('cover').hidden) return;
-  const k = { KeyE: () => act('work'), KeyR: () => act('ring'), KeyF: () => act('change'), Space: () => act('attack'), KeyT: talk }[e.code];
+  const k = { KeyE: () => act('work'), KeyR: () => act('ring'), KeyF: () => app.game.config.beast_form && act('change'), Space: () => act('attack'), KeyT: talk }[e.code];
   if (k && app.screen === 'play') { e.preventDefault(); k(); }
 });
 addEventListener('keyup', e => keys.delete(e.code));

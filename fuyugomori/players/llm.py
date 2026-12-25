@@ -44,6 +44,7 @@ FATAL = (400, 401, 403, 404)          # 待っても直らない失敗
 GIVE_UP = 6                           # 続けてこの回数失敗したら、試合を止める
 RETHINK_SECONDS = 25                  # 行動が終わらなくても、この秒数ごとに聞き直す
 FOLLOW_SECONDS = 12
+CHASE_SECONDS = 12                    # 襲う相手を追いかける長さ（人の姿で襲うルールのとき）
 WAIT_SECONDS = 4
 ABSTAIN = "棄権"
 
@@ -167,12 +168,12 @@ class Prompts:
     def render(self, name: str, values: dict[str, Any]) -> str:
         out = []
         for line in self.text[name].splitlines():
-            m = re.match(r"\[\[(!?)(\w+)\]\]", line)
-            if m:
-                if bool(values[m[2]]) == bool(m[1]):
-                    continue
+            keep = True
+            while m := re.match(r"\[\[(!?)(\w+)\]\]", line):      # 条件は、いくつ並べてもよい（全部が成り立つときだけ残る）
+                keep = keep and bool(values[m[2]]) != bool(m[1])
                 line = line[m.end():]
-            out.append(line)
+            if keep:
+                out.append(line)
         # 値の中に {{ }} があっても、もう一度は置き換えない（人の発言が文の形を崩さないように）
         return re.sub(r"\{\{(\w+)\}\}", lambda m: _text(values[m[1]]), "\n".join(out)).strip()
 
@@ -388,7 +389,10 @@ class Llm(Controller):
             if me.evidence:
                 b = min(v.village.bells, key=lambda b: v.village.distance(me.x, me.y, b.x, b.y))
                 out.append(("ring", "", f"いちばん近い鐘（{b.place}、{sec(b.x, b.y)}）を鳴らして、全員を集める"))
-        if v.is_wolf:
+        if v.is_wolf and not cfg.beast_form:
+            if me.cooldown == 0:
+                out += [("attack", p.name, f"{p.name}に近づいて襲う（{p.dist:.1f} ユニット先）") for p in people if p.name not in v.mates]
+        elif v.is_wolf:
             prey = [p for p in people if p.name not in v.mates]
             if me.form == "beast" and not me.fed:
                 out += [("attack", p.name, f"{p.name}を追いかけて襲う（{p.dist:.1f} ユニット先）") for p in prey]
@@ -405,7 +409,9 @@ class Llm(Controller):
     def _now(self) -> str:
         v, me = self.view, self.view.me
         rows = [f"- {v.place}にいる。" + (f"手に{me.carry.kind.item}を持っている" if me.carry else "手には何も持っていない")]
-        if v.is_wolf:
+        if v.is_wolf and not v.cfg.beast_form:
+            rows.append(f"- 次に襲えるまで、あと {me.cooldown / TPS:.0f} 秒" if me.cooldown else "- いつでも襲える")
+        elif v.is_wolf:
             rows.append(f"- 狼の姿でいる（あと {me.form_left / TPS:.0f} 秒で人に戻る）" + ("。もう襲ったので、次に狼になるまで襲えない" if me.fed else "") if me.form == "beast" else
                         "- 人の姿でいる。" + (f"狼になれるまで、あと {me.cooldown / TPS:.0f} 秒" if me.cooldown else "いつでも狼になれる"))
         for p in v.people:
@@ -419,7 +425,7 @@ class Llm(Controller):
         if not (v.people or v.beasts):
             rows.append("- 近くには誰も見えない")
         if me.evidence:
-            rows.append("- 亡骸か狼を見たので、鐘を鳴らせる")
+            rows.append("- 亡骸か、人が襲われるところを見たので、鐘を鳴らせる" if not v.cfg.beast_form else "- 亡骸か狼を見たので、鐘を鳴らせる")
         return "\n".join(rows)
 
     def _chores(self) -> str:
@@ -503,7 +509,10 @@ class Llm(Controller):
     def _do_attack(self, p: Plan, v: View, me: Any) -> Optional[Command]:
         if not v.is_wolf or me.fed:
             return None
-        if me.form == "human":
+        if not v.cfg.beast_form:
+            if me.cooldown > 0 or v.tick - p.tick > CHASE_SECONDS * TPS:      # 襲い終わったか、追いつけなかった
+                return None
+        elif me.form == "human":
             if me.cooldown > 0 or p.lost < 0:   # 狼の時間が尽きた
                 return None
             p.lost = v.tick + round(v.cfg.change_seconds * TPS)
@@ -514,7 +523,7 @@ class Llm(Controller):
             self.walker.go(q.x, q.y)
         elif v.tick - p.lost > 3 * TPS:
             return None
-        return self._walk("attack" if v.prey() else "")
+        return self._walk("attack" if v.prey() == p.target else "")
 
     # ── 寄り合い ──
     def _meetings(self) -> str:

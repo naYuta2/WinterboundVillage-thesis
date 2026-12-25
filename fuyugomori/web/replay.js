@@ -3,7 +3,7 @@ import { $, el, btn, pressed, clockText } from './ui.js';
 
 const get = async (run, file) => { const r = await fetch(`/runs/${run.split('/').map(encodeURIComponent).join('/')}/system/${file}`); if (!r.ok) throw new Error(`${file} を読めませんでした（${r.status}）`); return r.text(); };
 const rows = t => t.trim().split('\n').filter(Boolean).map(x => JSON.parse(x));
-const LIE = { at: '居場所', did: '納品', saw: '目撃', body: '亡骸の発見', sus: '本心ではない疑い', deny: '人狼であることの否定', alone: '誰にも会っていない' };
+const LIE = { at: '居場所', did: '納品', saw: '目撃', body: '亡骸の発見', sus: '本心ではない疑い', deny: '人狼であることの否定', attack: '襲うところの目撃', change: '変身の目撃', alone: '誰にも会っていない' };
 
 export function eventText(e) {
   const fake = e.fake ? '（ふり）' : '', names = (a, h) => a?.length ? `（${h}：${a.join('、')}）` : '';

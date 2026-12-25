@@ -25,7 +25,7 @@ export class Scene {
   reset() {
     this.people = new Map(); this.beasts = new Map(); this.bodies = []; this.prints = [];
     this.me = null; this.sight = 5; this.minutes = 600; this.bubbles = []; this.follow = ''; this.targets = []; this.bells = null;
-    this.input = { x: 0, y: 0 }; this.roles = {}; this.mates = []; this.floats = []; this.flash = 0; this.ring = 0;
+    this.input = { x: 0, y: 0 }; this.roles = {}; this.mates = []; this.floats = []; this.cuts = []; this.flash = 0; this.ring = 0;
   }
   setWorld(world) {
     this.world = world;
@@ -77,6 +77,7 @@ export class Scene {
     this.bubbles = this.bubbles.filter(b => b.who !== who);
     this.bubbles.push({ who, text, x, y, until: this.t + 2.5 + text.length * .09 });
   }
+  slash(x, y) { this.cuts.push({ x, y, t: 0 }); }
   float(x, y, text, color = '#fff') { this.floats.push({ x, y, text, color, t: 0 }); }
 
   // ── 進める ──
@@ -101,6 +102,8 @@ export class Scene {
     this.bubbles = this.bubbles.filter(b => b.until > this.t);
     for (const f of this.floats) f.t += dt;
     this.floats = this.floats.filter(f => f.t < 1.6);
+    for (const f of this.cuts) f.t += dt;
+    this.cuts = this.cuts.filter(f => f.t < .5);
     this.flash = Math.max(0, this.flash - dt * 1.4); this.ring = Math.max(0, this.ring - dt * .6);
     this._camera(dt);
   }
@@ -152,6 +155,7 @@ export class Scene {
     if (this.mode === 'play' && this.me) this._darkness(c);
     this._snowfall(c, x0, y0, x1, y1);
     this._marks(c);
+    for (const f of this.cuts) this._cut(c, f);
     c.setTransform(d, 0, 0, d, 0, 0);
     this._labels(c);
     if (this.flash > 0) { c.fillStyle = `rgba(160,16,30,${this.flash * .55})`; c.fillRect(0, 0, W, H); }
@@ -175,6 +179,12 @@ export class Scene {
     if (m.form === 'beast') drawWolf(c, m.x, m.y, { angle: m.a, moving: m.go, t: this.t });
     else if (m.form !== 'human') drawChanging(c, m.x, m.y, o, .7);
     else drawVillager(c, m.x, m.y + this._nudge(m.work), o);
+  }
+  _cut(c, f) {                                         // 襲われた所に残る、三本の爪あと
+    const k = Math.min(1, f.t / .12), [x, y] = [f.x, f.y - .45];
+    c.save(); c.globalAlpha = Math.max(0, 1 - Math.max(0, f.t - .15) / .35); c.strokeStyle = '#ff5a4a'; c.lineCap = 'round'; c.lineWidth = .09;
+    for (const i of [-1, 0, 1]) { const a = [x + .42 + i * .2, y - .5], b = [x - .3 + i * .2, y + .5]; c.beginPath(); c.moveTo(...a); c.lineTo(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k); c.stroke(); }
+    c.restore();
   }
   _prints(c) {
     for (const [x, y, a, age, beast] of this.prints) {

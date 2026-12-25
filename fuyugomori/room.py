@@ -24,7 +24,7 @@ from .record import _lie_text, frame
 from .session import Session
 from .village import SOLID, OPAQUE, Village
 
-OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "beast_anonymous",
+OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "beast_form", "beast_anonymous",
            "ledger", "reveal_role", "announce_body_place", "autopsy", "pawprints")
 REJOIN_SECONDS = 90
 ROLE_SECONDS = 9             # 試合の始めに、自分の役を読む間
@@ -347,7 +347,8 @@ class Room:
             elif k in ("pick", "drop") and (god or e["who"] == c.seat):
                 self._send(c.id, {"t": "chore", "who": e["who"], "kind": k, "item": e["item"]})
             elif k == "kill" and (god or c.seat in (e["victim"], e["killer"]) or c.seat in e["witnesses"]):
-                self._send(c.id, {"t": "kill", "victim": e["victim"], "you": c.seat == e["victim"], "mine": c.seat == e["killer"], "x": e["x"], "y": e["y"]})
+                self._send(c.id, {"t": "kill", "victim": e["victim"], "you": c.seat == e["victim"], "mine": c.seat == e["killer"],
+                                  "by": "" if g.cfg.beast_form and not god else e["killer"], "x": e["x"], "y": e["y"]})
             elif k in ("dawn", "meeting_open"):
                 self._send(c.id, {"t": k, "day": e["day"], **({"handed": e["handed"].get(c.seat, [])} if k == "dawn" else {})})
 
@@ -416,7 +417,7 @@ class Room:
     def _visible_prints(self, seat: str) -> list:
         g = self.session.game
         p, s = g.players[seat], g.sight(g.players[seat])
-        return [[q.x, q.y, q.angle, g.tick - q.tick, int(q.beast)] for q in g.prints
+        return [[q.x, q.y, q.angle, g.tick - q.tick, int(g.paw(q))] for q in g.prints
                 if abs(q.x - p.x) <= s and abs(q.y - p.y) <= s and self.village.can_see(p.x, p.y, q.x, q.y, s, 0.1)]
 
     def _meeting_state(self, c: Client, god: bool) -> dict:

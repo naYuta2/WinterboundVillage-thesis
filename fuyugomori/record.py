@@ -175,7 +175,7 @@ def truth_md(g: "Game", events: list[dict], transcripts: list[str]) -> str:
     return "\n".join(out) + "\n"
 
 
-LIE_JA = {"at": "居場所", "did": "納品", "saw": "目撃", "body": "亡骸の発見", "sus": "本心ではない疑い", "deny": "人狼であることの否定", "alone": "誰にも会っていない"}
+LIE_JA = {"at": "居場所", "did": "納品", "saw": "目撃", "body": "亡骸の発見", "sus": "本心ではない疑い", "deny": "人狼であることの否定", "attack": "襲うところの目撃", "change": "変身の目撃", "alone": "誰にも会っていない"}
 
 
 def _lie_text(c: dict) -> str:

@@ -1,9 +1,9 @@
 """規則ボット。LLM を使わずに試合が成り立つようにする（人間の相手・仕組みの確認・比べる基準）。
 
 支度の時間の動き：
-- 村人：近い支度から片づける。狼を見たら逃げ、亡骸か狼を見たあとは鐘を鳴らしに行く。支度が終わったら見回る
-- 人狼：支度のふりをしながら獲物を探す。一人きりの村人から見えない距離（村人の視野の外、自分の視野の内）で狼になって襲い、
-  人目のない所で人に戻る
+- 村人：近い支度から片づける。亡骸か、人が襲われるのを見たら、鐘を鳴らしに行く（狼を見たら、まず逃げる）。支度が終わったら見回る
+- 人狼：支度のふりをしながら獲物を探す。村人が一人きりのときに近づいて襲い、その場を離れて、また支度のふりに戻る。
+  狼に変わるルール（beast_form）なら、相手から見えない距離で狼になって襲い、人目のない所で人に戻る
 寄り合いでの話は mind.py。
 """
 
@@ -58,7 +58,7 @@ class Bot(Controller):
             self._patrol_until = 0
             self._wake = v.tick + self.rng.randrange(4, 50)
             self._report = self.rng.random() < 0.35       # 人狼：今日の獲物を自分で「見つける」か
-            self._patience = self.rng.uniform(0, 12)      # 人狼：狼になれるようになってから、動き出すまでの秒
+            self._patience = self.rng.uniform(0, 12)      # 人狼：襲えるようになってから、動き出すまでの秒
         if v.tick < self._wake:
             return Command()
         return self._wolf() if v.is_wolf else self._villager()
@@ -124,7 +124,12 @@ class Bot(Controller):
         if self._ring is None:
             self._ring = min(v.village.bells, key=lambda b: v.village.distance(me.x, me.y, b.x, b.y))
         self._goto_spot(self._ring)
-        return self._walk()
+        cmd = self._walk()
+        seen = next((e for e in v.memory.today() if e["kind"] == "attack" and not e["data"]["mate"]), None)
+        if seen and self._shouted < seen["tick"]:         # 襲うところを見た人は、走りながら 1 度叫ぶ
+            self._shouted = v.tick
+            cmd.say = f"{seen['data']['who']}が{seen['data']['victim']}を襲った！"
+        return cmd
 
     def _next_chore(self) -> Optional[tuple[Chore, Spot]]:
         me, village = self.view.me, self.view.village
@@ -162,6 +167,35 @@ class Bot(Controller):
 
     # ── 人狼 ──
     def _wolf(self) -> Command:
+        return self._shifter() if self.view.cfg.beast_form else self._killer()
+
+    def _killer(self) -> Command:
+        """人の姿のまま襲う"""
+        v, me = self.view, self.view.me
+        since = v.tick - self._last_kill()
+        if me.stun:
+            return Command()
+        if since < 4 * TPS:                               # 襲った場所から離れる
+            if self._flee_to is None:
+                self._flee_to = self._hideout(self._prey_seen())
+            self.walker.go(*self._flee_to)
+            return self._walk()
+        self._flee_to = None
+        if self._report and any(e["kind"] == "body" for e in me.evidence) and self._calm():
+            return self._go_ring()
+        if me.cooldown > 0:
+            self._hungry = v.tick + round(self._patience * TPS)
+        elif v.tick >= self._hungry:
+            prey = self._isolated()
+            if prey and v.prey() == prey.name:
+                return Command(act="attack")
+            if prey and (not me.work or prey.dist < 7):
+                self._stalk(prey)
+                return self._walk()
+        return self._work()
+
+    def _shifter(self) -> Command:
+        """狼に変わってから襲う（beast_form）"""
         v, me = self.view, self.view.me
         if me.form == "beast":
             return self._chase()
@@ -187,7 +221,7 @@ class Bot(Controller):
 
     def _calm(self) -> bool:
         """襲った場所から離れて、一息おいてから鐘に向かう"""
-        last = next((e for e in reversed(self.view.memory.entries) if e["kind"] == "to_human"), None)
+        last = next((e for e in reversed(self.view.memory.entries) if e["kind"] in ("to_human", "kill")), None)
         return last is None or self.view.tick - last["tick"] > 3 * TPS
 
     def _prey_seen(self) -> list[Person]:

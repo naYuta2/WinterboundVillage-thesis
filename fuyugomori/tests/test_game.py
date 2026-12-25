@@ -59,8 +59,8 @@ def test_wolf_chores_do_not_count(make_game):
     assert c.stage == "done" and g.progress()[0] == 0 and g.ledger_counts() == {}
 
 
-def test_attack_needs_beast_form_and_range(make_game):
-    g = make_game()
+def test_beast_rule_attack_needs_beast_form_and_range(make_game):
+    g = make_game(beast_form=True)
     put(g, アキラ=PLAZA, イツキ=(PLAZA[0] + 1, PLAZA[1]), カエデ=(6, 9), シオン=(6, 9))
     g.step({"アキラ": Command(act="attack")})
     assert g.players["イツキ"].alive                            # 人の姿では襲えない
@@ -73,14 +73,83 @@ def test_attack_needs_beast_form_and_range(make_game):
     assert g.players["カエデ"].alive                            # 1 度に 1 人
 
 
-def test_no_attack_through_a_wall(make_game):
-    g = make_game(attack_range=3.0)
+FAR = dict(カエデ=(6, 9), シオン=(6, 9))
+
+
+def strike(g, **where):
+    """アキラが広場で、目の前のイツキを襲う"""
+    put(g, アキラ=PLAZA, イツキ=(PLAZA[0] + 1, PLAZA[1]), **{**FAR, **where})
+    g.players["アキラ"].cooldown = 0
+    g.step({"アキラ": Command(act="attack")})
+    assert not g.players["イツキ"].alive
+
+
+def test_wolf_attacks_in_human_form_at_once(make_game):
+    g = make_game(day_seconds=600)
+    put(g, アキラ=PLAZA, イツキ=(PLAZA[0] + 1, PLAZA[1]), **FAR)
+    g.step({"アキラ": Command(act="attack")})
+    assert g.players["イツキ"].alive                            # 朝のうちは、まだ襲えない
+    strike(g)
+    p = g.players["アキラ"]
+    assert p.form == "human" and p.cooldown == round(g.cfg.cooldown_seconds * 20)
+    assert not any(e["kind"] in ("turning_beast", "beast") for e in g.events)
+    put(g, カエデ=(p.x + .5, p.y))
+    run(g, 30, アキラ=dict(act="attack"))
+    assert g.players["カエデ"].alive                            # しばらくは、次の人を襲えない
+    p.cooldown = 0
+    g.step({"アキラ": Command(act="change")})
+    assert p.form == "human"                                   # 狼の姿には、ならない
+
+
+def test_only_those_who_saw_the_attack_learn_the_name(make_game):
+    g = make_game(day_seconds=600)
+    strike(g, カエデ=(PLAZA[0], PLAZA[1] + 3))
+    saw = [e for e in g.memories["カエデ"].entries if e["kind"] == "attack"]
+    assert len(saw) == 1 and "アキラがイツキを襲って殺すのを見た" in g.memories["カエデ"].text(saw[0])
+    assert "アキラ" in g.memories["カエデ"].proven and g.players["カエデ"].evidence
+    assert not any(e["kind"] == "body" for e in g.memories["カエデ"].entries)      # 見ていた亡骸を「見つけた」とは書かない
+    assert not any(e["kind"] == "attack" for e in g.memories["シオン"].entries) and not g.memories["シオン"].proven
+    # あとから来た人に分かるのは、亡骸だけ
+    put(g, アキラ=(6, 20), シオン=(PLAZA[0], PLAZA[1] + 2))
+    assert [e["kind"] for e in g.memories["シオン"].entries if e["kind"] in ("body", "attack")] == ["body"]
+    assert "アキラ" not in g.memories["シオン"].log().split("亡骸")[-1]
+
+
+def test_paw_trail_shows_only_after_the_walker_has_left(make_game):
+    g = make_game(day_seconds=600)
+    strike(g)
+    run(g, 40, アキラ=dict(mx=-1.0))
+    trail = [q for q in g.prints if q.beast]
+    assert trail and not any(g.paw(q) for q in trail)          # 残した直後は、人の足跡と見分けがつかない
+    run(g, round(g.cfg.trail_delay_seconds * 20) + 5, アキラ=dict(mx=-1.0))
+    assert g.paw(trail[0])
+    walker = g.players["アキラ"]
+    assert math.hypot(walker.x - trail[0].x, walker.y - trail[0].y) > g.cfg.sight_villager
+    n = len([q for q in g.prints if q.beast])
+    run(g, round(g.cfg.trail_seconds * 20), アキラ=dict(mx=-1.0))
+    m = len([q for q in g.prints if q.beast])
+    run(g, 60, アキラ=dict(mx=1.0))
+    assert m >= n and len([q for q in g.prints if q.beast]) <= m      # しばらくすれば、もう残らない
+
+
+def test_no_trail_when_pawprints_are_off(make_game):
+    g = make_game(day_seconds=600, pawprints=False)
+    strike(g)
+    run(g, 60, アキラ=dict(mx=-1.0))
+    assert g.prints and not any(q.beast for q in g.prints)
+
+
+@pytest.mark.parametrize("beast", [False, True])
+def test_no_attack_through_a_wall(make_game, beast):
+    g = make_game(attack_range=3.0, beast_form=beast)
     # 薬師の家の壁をはさんで立つ
     v = g.village
     a, b = next(((x + .5, y - .5), (x + .5, y + 1.5)) for y in range(1, v.h - 1) for x in range(1, v.w)
                 if v.terrain[y][x] == "#" and not v.solid(x, y - 1) and not v.solid(x, y + 1))
     put(g, アキラ=(6, 9), イツキ=(30, 21), カエデ=(30, 21), シオン=(30, 21))
-    to_beast(g, "アキラ")
+    if beast:
+        to_beast(g, "アキラ")
+    g.players["アキラ"].cooldown = 0
     put(g, アキラ=a, イツキ=b)
     assert math.dist(a, b) <= 3 and g.prey(g.players["アキラ"]) is None
 
@@ -90,11 +159,9 @@ def test_wolves_win_on_parity(make_game):
     for n in ("イツキ", "カエデ"):
         wolf = g.players["アキラ"]
         put(g, アキラ=PLAZA, **{n: (PLAZA[0] + .8, PLAZA[1])}, シオン=(6, 9))
-        if wolf.form != "beast":
-            to_beast(g, "アキラ")
-        wolf.fed = False
-        run(g, 25)
+        wolf.cooldown = 0
         g.step({"アキラ": Command(act="attack")})
+        run(g, 25)
     assert (g.winner, g.win_reason) == ("wolf", "kill")          # 人狼 1・村人 1
 
 
@@ -126,12 +193,12 @@ def test_bell_needs_evidence(make_game):
 
 
 def test_beast_is_anonymous_but_changing_is_not(make_game):
-    g = make_game(day_seconds=600)
+    g = make_game(day_seconds=600, beast_form=True)
     put(g, アキラ=PLAZA, イツキ=(PLAZA[0] + 3, PLAZA[1]), カエデ=(6, 9), シオン=(6, 9))
     to_beast(g, "アキラ")
     seen = [(e["kind"], e["data"].get("who")) for e in g.memories["イツキ"].entries if e["kind"] in ("change", "beast")]
     assert ("change", "アキラ") in seen                        # 変わるところを見れば、名前まで分かる
-    g2 = make_game(day_seconds=600)
+    g2 = make_game(day_seconds=600, beast_form=True)
     put(g2, アキラ=(6, 9), イツキ=(31, 21), カエデ=(31, 21), シオン=(31, 21))
     to_beast(g2, "アキラ")
     put(g2, アキラ=(33, 21))

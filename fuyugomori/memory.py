@@ -23,7 +23,7 @@ SETTLE_TICKS = 10     # 場所の境目でのちらつきを、移動として�
 
 KIND_LABELS = {
     "dawn": "朝", "move": "移動", "seen": "目撃", "pick": "支度", "drop": "支度", "fake_pick": "支度のふり", "fake_drop": "支度のふり",
-    "body": "亡骸", "beast": "狼", "change": "正体", "paw": "足跡", "said": "立ち話", "heard": "立ち話",
+    "body": "亡骸", "attack": "正体", "beast": "狼", "change": "正体", "paw": "足跡", "said": "立ち話", "heard": "立ち話",
     "to_beast": "変身", "to_human": "変身", "kill": "襲撃", "dead": "死亡",
     "meeting": "寄り合い", "exile": "追放",
 }
@@ -35,7 +35,7 @@ class Memory:
         self.p = player
         self.entries: list[dict] = []
         self.track: list[tuple[int, str]] = []        # 自分の居場所の移り変わり（tick, 場所）
-        self.proven: dict[str, dict] = {}             # 変身を見て、人狼だと分かっている人 → その記録
+        self.proven: dict[str, dict] = {}             # 襲うところ（か変身）を見て、人狼だと分かっている人 → その記録
         self._open: dict[str, dict] = {}              # 今見えている人 → 目撃の記録
         self._closed: dict[str, dict] = {}            # 最後に閉じた目撃
         self._beasts: dict[str, dict] = {}
@@ -91,7 +91,7 @@ class Memory:
                 self._find_body(n)
         for q in p.seen.paws:
             where = g.village.place_at(q.x, q.y)
-            if not (p.is_wolf and p.form != "human") and t - self._paw_places.get(where, -10**9) > 600:
+            if q.who != p.name and t - self._paw_places.get(where, -10**9) > 600:
                 self._paw_places[where] = t
                 self.add("paw", where=where, fresh=t - q.tick < 15 * 20, toward=direction(math.cos(q.angle), math.sin(q.angle)))
         for n, e in list(self._open.items()):
@@ -179,6 +179,15 @@ class Memory:
         self._open.pop(victim, None)
         self.add("kill", victim=victim, watched=[n for n in self.p.seen.people if n != victim])
 
+    def on_attack(self, killer: str, victim: str, where: str) -> None:
+        """目の前で人が襲われるのを見た"""
+        mate = self.p.is_wolf
+        self._open.pop(victim, None)
+        e = self.add("attack", who=killer, victim=victim, where=where, mate=mate)
+        if not mate:
+            self.proven.setdefault(killer, e)
+            self._bodies.add(victim)                    # 亡骸を「見つけた」とは書かない
+
     def on_dead(self) -> None:
         self.add("dead")
 
@@ -265,6 +274,8 @@ class Memory:
         if kind == "change":
             who = ("仲間の" if d["mate"] else "") + d["who"]
             return f"{d['where']}で{who}が" + ("狼に姿を変えるのを見た" if d["into"] == "beast" else "狼から人の姿に戻るのを見た")
+        if kind == "attack":
+            return f"{d['where']}で{'仲間の' if d['mate'] else ''}{d['who']}が{d['victim']}を襲って殺すのを見た"
         if kind == "paw":
             return f"{d['where']}の雪に{'新しい' if d['fresh'] else ''}狼の足跡があった。{d['toward']}へ向かっていた"
         if kind == "said":
@@ -278,7 +289,7 @@ class Memory:
         if kind == "kill":
             return f"{d['victim']}を襲って殺した。" + (f"{'と'.join(d['watched'])}が見える所にいた" if d["watched"] else "周りに誰も見えなかった")
         if kind == "dead":
-            return "狼に襲われて死んだ"
+            return "人狼に襲われて死んだ"
         if kind == "meeting":
             why = f"{d['caller']}が{d['bell']}の鐘を鳴らした" if d["reason"] == "bell" else "日が暮れた"
             miss = f"。点呼で{'と'.join(d['missing'])}が死んだと分かった" if d["missing"] else "。欠けた人はいなかった"

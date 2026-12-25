@@ -26,7 +26,6 @@ class Config:
     # ── 体と歩き（1 ユニット = キャラの全長 = マップの 1 マス） ──
     body_radius: float = 0.3
     speed: float = 3.0                 # 歩く速さ（ユニット／秒）
-    beast_speed: float = 3.9           # 狼の姿のときの速さ
 
     # ── 視野（壁・木・背の高い物にさえぎられた所は見えない） ──
     sight_villager: float = 5.0
@@ -43,18 +42,24 @@ class Config:
     inherit_chores: bool = True        # 欠けた村人の残りの支度を、次の朝に生きている村人へ分ける。False なら消える
     ledger: bool = True                # 寄り合いで、前の寄り合いのあとに納められた品の数を読み上げる（人狼が納めた品は数に入らない）
 
-    # ── 人狼 ──
+    # ── 人狼（人の姿のまま襲う。襲うところを見た人には、誰がやったか分かる） ──
+    attack_range: float = 1.2
+    feed_seconds: float = 0.4          # 襲ったあと動けない時間
+    cooldown_seconds: float = 40.0     # 襲ってから、次に襲えるまで
+    first_cooldown_seconds: float = 20.0   # 朝になってから、襲えるようになるまで
+
+    # ── 人狼：狼に変わってから襲うルール（beast_form を true にしたときだけ使う） ──
+    beast_form: bool = False           # 狼の姿に変わってからでないと襲えない
     change_seconds: float = 1.0        # 狼になる・人に戻るのにかかる時間（この間は動けず、見た人には誰だか分かる）
     beast_seconds: float = 9.0         # 狼の姿でいられる時間
-    attack_range: float = 1.2
-    feed_seconds: float = 0.8          # 襲ったあと動けない時間
-    cooldown_seconds: float = 32.0     # 人に戻ってから、次に狼になれるまで
-    first_cooldown_seconds: float = 25.0   # 朝になってから、狼になれるまで
+    beast_speed: float = 3.9           # 狼の姿のときの速さ
     beast_anonymous: bool = True       # 狼の姿を見ても誰だか分からない。False なら名前まで分かる
 
     # ── 手がかり ──
-    pawprints: bool = True             # 狼の姿で雪の上を歩くと足跡が残る
-    pawprint_seconds: float = 60.0
+    pawprints: bool = True             # 襲ったあとしばらく、雪の上に狼の足跡が残る（beast_form なら、狼の姿で歩いたとき）
+    trail_seconds: float = 8.0         # 襲ったあと、足跡が狼のものになっている時間
+    trail_delay_seconds: float = 4.0   # 足跡が狼のものだと見て分かるようになるまで（歩いている本人が、その場でばれないように）
+    pawprint_seconds: float = 60.0     # 足跡が消えるまで
     footprint_seconds: float = 14.0    # 人の足跡（画面に出るだけで、記録には書かない）
     autopsy: bool = True               # 亡骸を見つけた人は、亡くなったおよその時刻が分かる
 

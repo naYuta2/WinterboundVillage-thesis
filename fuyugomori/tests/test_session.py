@@ -17,6 +17,15 @@ def played(tmp_path_factory):
     return s, d / "a"
 
 
+@pytest.fixture(scope="module")
+def played_beast(tmp_path_factory):
+    """狼に変わってから襲うルールの試合"""
+    d = tmp_path_factory.mktemp("beast")
+    s = Session(make_config({"beast_form": True}), seed=5, run_dir=d / "a")
+    s.run()
+    return s, d / "a"
+
+
 def rows(p: Path) -> list[dict]:
     return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
 
@@ -42,9 +51,9 @@ def test_a_run_folder_is_never_overwritten(played):
         Session(make_config({}), seed=5, run_dir=played[1])
 
 
-def test_villager_records_never_name_a_beast_they_could_not_recognise(played):
+def test_villager_records_never_name_a_beast_they_could_not_recognise(played_beast):
     """村人の記録で狼に名前が付くのは、姿を変えるところも見ていたときだけ"""
-    s, d = played
+    s, d = played_beast
     g = s.game
     for n, p in g.players.items():
         if p.is_wolf:
@@ -55,6 +64,16 @@ def test_villager_records_never_name_a_beast_they_could_not_recognise(played):
                 assert any(x["kind"] == "change" and x["data"]["who"] == e["data"]["who"] and x["tick"] <= e["tick"] for x in mine)
             elif e["kind"] == "beast":
                 assert "誰かは分からない" in e["text"] and not any(q in e["text"] for q in g.players)
+
+
+def test_attack_is_recorded_only_by_the_real_witnesses(played, tmp_path):
+    for seed in range(5, 11):
+        s = played[0] if seed == 5 else Session(make_config({}), seed=seed)
+        if seed != 5:
+            s.run()
+        truth = {(k["tick"], k["killer"], k["victim"], w) for k in s.game.kills for w in k["witnesses"]}
+        wrote = {(e["tick"], e["data"]["who"], e["data"]["victim"], n) for n, m in s.game.memories.items() for e in m.entries if e["kind"] == "attack"}
+        assert wrote == truth
 
 
 def test_records_hold_only_what_was_in_sight(played):
@@ -98,11 +117,27 @@ def test_max_days_ends_without_a_winner():
 def test_claims_survive_being_spoken_and_heard(tone):
     names, places, items = ["アキラ", "イツキ", "カエデ"], ["広場", "桟橋", "祠"], ["水", "薬草"]
     claims = [dict(k="at", place="広場", t0=600, t1=600), dict(k="did", item="水", place="桟橋", t=630), dict(k="saw", who="イツキ", place="祠", t=660, doing=""),
-              dict(k="body", who="カエデ", place="祠", t=690, est=None), dict(k="change", who="イツキ", place="祠", t=700), dict(k="sus", who="イツキ", why="")]
+              dict(k="body", who="カエデ", place="祠", t=690, est=None), dict(k="change", who="イツキ", place="祠", t=700), dict(k="attack", who="イツキ", victim="カエデ", place="祠", t=700), dict(k="sus", who="イツキ", why="")]
     for c in claims:
         text, _ = speak([c], tone)
         got = [x for x in parse(text, "アキラ", names, places, items) if x["k"] == c["k"]]
+        assert c["k"] != "attack" or got[0]["victim"] == "カエデ"
         assert got and all(got[0].get(k) == c[k] for k in ("who", "place", "t") if k in c), (text, got)
+
+
+@pytest.mark.parametrize("text,who,victim", [
+    ("10時ごろ、祠でイツキがカエデを殺すのを見た", "イツキ", "カエデ"), ("カエデがイツキに襲われるところを、祠で見ちゃった！", "イツキ", "カエデ"), ("カエデはイツキに殺された。この目で見た", "イツキ", "カエデ")])
+def test_attack_testimony_in_free_words(text, who, victim):
+    got = parse(text, "アキラ", ["アキラ", "イツキ", "カエデ"], ["祠"], [])
+    assert [(c["who"], c["victim"]) for c in got if c["k"] == "attack"] == [(who, victim)]
+
+
+@pytest.mark.parametrize("text", ["イツキがカエデを襲ったんじゃない？", "イツキがカエデを襲ったと思う", "カエデは誰に殺されたの？", "イツキがカエデを見たって言ってた"])
+def test_guesses_are_not_taken_as_testimony(text):
+    got = parse(text, "アキラ", ["アキラ", "イツキ", "カエデ"], ["祠"], [])
+    assert not any(c["k"] in ("attack", "trust") for c in got), got
+    if "襲った" in text:
+        assert [c["who"] for c in got if c["k"] == "sus"] == ["イツキ"]
 
 
 def test_times_are_rounded():

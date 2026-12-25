@@ -7,6 +7,7 @@
     saw     人を見た            who, place, t, doing
     body    亡骸を見つけた      who, place, t, est（亡くなったころ。なければ None）
     beast   狼を見た（誰だか分からない）  place, t, toward
+    attack  襲うところを見た    who（襲った人）, victim, place, t
     change  変身を見た          who, place, t
     paw     狼の足跡を見た      place, t
     sus     疑い                who, why
@@ -71,6 +72,9 @@ def phrase(c: dict, tone: str) -> str:
     if k == "change":
         return p(f"{hm(c['t'])}、{c['place']}で{c['who']}が狼に姿を変えるのを、この目で見ました！", f"{hm(c['t'])}に{c['place']}で見たんだ、{c['who']}が狼に変わるところを！",
                  f"人狼は{c['who']}だ。{hm(c['t'])}、{c['place']}で狼に変わるのを見た。")
+    if k == "attack":
+        return p(f"{hm(c['t'])}、{c['place']}で{c['who']}が{c['victim']}を襲うのを、この目で見ました！", f"{hm(c['t'])}に{c['place']}で見たんだ、{c['who']}が{c['victim']}を襲うところを！",
+                 f"人狼は{c['who']}だ。{hm(c['t'])}、{c['place']}で{c['who']}が{c['victim']}を襲うのを見た。")
     if k == "paw":
         return p(f"{hm(c['t'])}、{c['place']}に狼の足跡がありました。", f"{c['place']}に狼の足跡があったよ。{hm(c['t'])}のこと。", f"{c['place']}に狼の足跡があった。{hm(c['t'])}だ。")
     if k == "sus":
@@ -107,6 +111,18 @@ def _suspicion(c: dict, tone: str, me: str) -> str:
         return p(f"{hm(c['t'])}、{c['victim']}が倒れていた{c['place']}で{x}を見ました。{x}が気になります。",
                  f"{c['victim']}が死んだころ、{c['place']}に{x}がいたんだ。{x}が怪しいと思う。",
                  f"{c['victim']}がやられたころ、{c['place']}にいたのは{x}だ。怪しい。")
+    if why == "with":                                       # 亡くなる少し前、その人と一緒にいた
+        return p(f"{c['victim']}が亡くなる少し前、{c['place']}で{c['victim']}と{x}が一緒にいるのを見ました。{x}が気になります。",
+                 f"{c['victim']}が死ぬ少し前、{c['place']}に{c['victim']}と{x}が一緒にいたんだ。{x}が怪しいと思う。",
+                 f"{c['victim']}がやられる少し前、{c['place']}で一緒にいたのは{x}だ。怪しい。")
+    if why == "trail":                                      # 狼の足跡が残っていた所を、少し前に通った
+        return p(f"{c['place']}に狼の足跡がありましたが、その少し前にそこを通ったのは{x}です。{x}が気になります。",
+                 f"{c['place']}に狼の足跡があったけど、その少し前に通ったのは{x}なんだ。{x}が怪しいと思う。",
+                 f"{c['place']}の狼の足跡、少し前に通ったのは{x}だ。怪しい。")
+    if why == "alibi":                                      # 亡くなったころ、どこにいたかを誰も見ていない
+        return p(f"{c['victim']}が亡くなったころ、{x}を見た人が誰もいません。{x}が気になります。",
+                 f"{c['victim']}が死んだころ、{x}を見た人が誰もいないよね。{x}が怪しいと思う。",
+                 f"{c['victim']}がやられたころ、{x}を見た者がいない。怪しい。")
     if why == "ledger":                                     # 納めたと言う品が、帳簿の数に足りない
         return p(f"帳簿では{c['item']}は{c['n']}つです。{x}が納めたという話と数が合いません。",
                  f"帳簿の{c['item']}は{c['n']}つだよ。{x}が納めたって話、数が合わなくない？",
@@ -160,11 +176,22 @@ def find_place(s: str, places: Iterable[str]) -> Optional[str]:
     return min(hits)[1] if hits else None
 
 
+def find_attack(s: str, names: Iterable[str]) -> tuple[str, str]:
+    """「A が B を襲った」「B が A に殺された」から (襲った人, 襲われた人)。なければ ("", "")"""
+    who = "|".join(map(re.escape, names))
+    m = re.search(rf"({who})(?:が|は).*?({who})(?:のこと)?を.{{0,8}}?(?:襲(?!わ)|殺(?!さ)|やっ|刺し)", s)
+    if m and m[1] != m[2]:
+        return m[1], m[2]
+    m = re.search(rf"({who})(?:が|は).*?({who})に.{{0,8}}?(?:襲わ|殺さ|やられ)", s)
+    return (m[2], m[1]) if m and m[1] != m[2] else ("", "")
+
+
 def parse(text: str, speaker: str, names: Iterable[str], places: Iterable[str], items: Iterable[str]) -> list[dict]:
     """1 文ずつ、いちばん合う種類に当てはめる。読み取れない文は捨てる"""
     places, items = list(places), list(items)
     out: list[dict] = []
     t: Optional[int] = None
+    told = ("", "")                                        # 前の文で「A が B を襲った」と言った (A, B)
     named = ""                                             # 前の文で名前が出た人（「人狼は○○だ。狼に変わるのを見た」のように、続けて話すとき）
     for s in re.split(r"(?<=[。！？!?\n])", text):
         s = s.strip()
@@ -175,9 +202,19 @@ def parse(text: str, speaker: str, names: Iterable[str], places: Iterable[str], 
         place = find_place(s, places)
         item = next((i for i in items if i in s), None)
         ask = bool(re.search(r"[?？]|どこ|何して|教えて", s))
-        no = bool(re.search(r"(じゃ|では)(ない|ありません)|怪しくない|疑って(い)?ない|違う(と思|よ|。|だろ)|無実|信じ", s))
+        no = bool(re.search(r"(じゃ|では)(ない|ありません)(?!の?か|の?[?？])|怪しくない|疑って(い)?ない|違う(と思|よ|。|だろ)|無実|信じ", s))
         c: Optional[dict] = None
-        if (who or named) and re.search(r"(狼|オオカミ)(の姿)?に(な|姿|変)|変身", s) and not no and not ask:
+        killer, victim = find_attack(s, names)
+        eye = re.search(r"見た|見ま|見て|見ちゃ|目撃|この目|目の前", s) and not no and not ask
+        if eye and not killer and not who:                 # 「カエデはイツキに殺された。この目で見た」のように、続けて話すとき
+            killer, victim = told
+        told = ("", "")
+        if killer and eye:
+            if killer != speaker:
+                c = dict(k="attack", who=killer, victim=victim, place=place, t=t)
+        elif killer and killer != speaker and not no:      # 見たとは言っていない：疑い
+            c, told = dict(k="sus", who=killer, why=""), (killer, victim)
+        elif (who or named) and re.search(r"(狼|オオカミ)(の姿)?に(な|姿|変)|変身", s) and not no and not ask:
             c = dict(k="change", who=(who or [named])[0], place=place, t=t)
         elif who and no:
             c = dict(k="trust", who=who[0])
