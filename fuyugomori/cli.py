@@ -174,9 +174,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     s = sub.add_parser("show", help="試合の正解を表示する")
     s.add_argument("run", type=Path)
     s.set_defaults(func=cmd_show)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+        argv.insert(0, "play")                          # コマンドを書かなければ、遊ぶ
     args = ap.parse_args(argv)
-    if not args.cmd:
-        args = ap.parse_args(["play", *(argv if argv is not None else sys.argv[1:])])
     try:
         return args.func(args)
     except (ValueError, FileNotFoundError, RuntimeError) as e:
