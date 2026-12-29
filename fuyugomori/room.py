@@ -236,7 +236,8 @@ class Room:
 
     def _on_input(self, c: Client, msg: dict) -> None:
         if h := self._human(c):
-            h.move(msg.get("mx", 0), msg.get("my", 0))
+            at = (msg.get("x"), msg.get("y")) if "x" in msg else None
+            h.move(msg.get("mx", 0), msg.get("my", 0), at)
 
     def _on_act(self, c: Client, msg: dict) -> None:
         if h := self._human(c):

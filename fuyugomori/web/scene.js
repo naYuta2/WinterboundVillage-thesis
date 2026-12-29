@@ -20,6 +20,7 @@ export class Scene {
     this.still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.t = 0; this.zoom = 1; this.view = { x: 31, y: 14, z: 20 };
     this.pads = { top: 0, right: 0, bottom: 0, left: 0 };
+    this.q = 1; this.pace = { n: [], tried: null, wait: 0 };
     this.resize();
   }
   reset() {
@@ -33,18 +34,52 @@ export class Scene {
     this.map = renderMap(world, big ? 72 : 48);
   }
   resize() {
-    const d = Math.min(2, devicePixelRatio || 1), r = this.cv.getBoundingClientRect();
-    this.W = Math.max(1, r.width); this.H = Math.max(1, r.height); this.d = d;
+    const r = this.cv.getBoundingClientRect();
+    this.W = Math.max(1, r.width); this.H = Math.max(1, r.height);
+    const d = this.d = Math.max(.6, Math.min(2, devicePixelRatio || 1, Math.sqrt(5e6 / (this.W * this.H))) * this.q);
     this.cv.width = Math.round(this.W * d); this.cv.height = Math.round(this.H * d);
-    this.fog.width = Math.ceil(this.W / 2); this.fog.height = Math.ceil(this.H / 2);
+  }
+
+  // 描くのが間に合わない端末では、画質を下げて滑らかさを取る（下げても速くならなければ、元に戻してそれ以上は試さない）
+  adapt(ms) {
+    const p = this.pace;
+    if (ms > 400 || document.hidden) { p.n = []; return; }                      // 別の画面を見ていた間など
+    p.n.push(ms);
+    if (p.n.length < 36) return;
+    const mid = p.n.sort((a, b) => a - b)[18]; p.n = [];
+    if (p.wait > 0) { p.wait--; return; }
+    if (p.tried) {
+      if (mid > p.tried.ms * .93) { this.q = p.tried.q; p.wait = 40; p.tried = null; this.resize(); return; }
+      p.tried = null;
+    }
+    if (mid > 21 && this.d > .62) { p.tried = { q: this.q, ms: mid }; this.q *= mid > 40 ? .62 : .8; this.resize(); }
   }
 
   // ── サーバーから届いた姿 ──
-  _put(map, id, x, y, extra) {
+  _put(map, id, x, y, extra, k) {
     let e = map.get(id);
-    if (!e || Math.hypot(e.x - x, e.y - y) > 3) { e = { x, y, seed: map.size * 1.7 }; map.set(id, e); }
+    if (!e || Math.hypot(e.x - x, e.y - y) > 3) { e = { x, y, seed: map.size * 1.7, at: [] }; map.set(id, e); }
     Object.assign(e, extra, { tx: x, ty: y, seen: this.t });
+    if (k !== undefined) { if (e.at.length && k <= e.at.at(-1)[0]) e.at = []; e.at.push([k, x, y]); if (e.at.length > 8) e.at.shift(); }
     return e;
+  }
+  // サーバーの時計（tick）と、こちらの時計のずれ。早く届いたものにすばやく、遅れたものにゆっくり合わせる
+  _tick(k) {
+    const now = performance.now(), off = now - k * 50;
+    if (this.off === undefined || Math.abs(off - this.off) > 600) this.off = off;
+    else this.off += (off - this.off) * (off < this.off ? .3 : .04);
+    this.k = k;
+  }
+  // サーバーの位置は、通信のぶんだけ「自分が通った道の少し後ろ」にいる。道の上にいるならずれではないので、道から外れたぶんだけを直す
+  _settle() {
+    const me = this.me, P = me.path;
+    let best = Infinity, fx = me.sx - me.x, fy = me.sy - me.y;
+    if (P.length) for (let i = 0; i < P.length; i++) {
+      const [, ax, ay] = P[i], [, bx, by] = P[i + 1] || [0, me.x, me.y], dx = bx - ax, dy = by - ay, n = dx * dx + dy * dy;
+      const u = n ? Math.min(1, Math.max(0, ((me.sx - ax) * dx + (me.sy - ay) * dy) / n)) : 0, ex = me.sx - ax - dx * u, ey = me.sy - ay - dy * u, d = ex * ex + ey * ey;
+      if (d < best) { best = d; fx = ex; fy = ey; }
+    }
+    me.fix = Math.hypot(fx, fy) < .015 ? [0, 0] : [fx, fy];
   }
   _keep(map, ids) { for (const k of [...map.keys()]) if (!ids.has(k)) map.delete(k); }
 
@@ -52,11 +87,13 @@ export class Scene {
     this.mode = 'play';
     this.minutes = s.min;
     const m = s.me;
-    if (!this.me || Math.hypot(this.me.x - m.x, this.me.y - m.y) > 1.6) this.me = { x: m.x, y: m.y };
+    if (!this.me || Math.hypot(this.me.x - m.x, this.me.y - m.y) > 1.8) this.me = { x: m.x, y: m.y, path: [], fix: [0, 0] };
+    this._tick(s.k);
     Object.assign(this.me, { name: seat, sx: m.x, sy: m.y, form: m.form, carry: m.carry, work: m.work, stun: m.stun, sa: m.a, mv: m.mv, fl: m.fl });
-    for (const [n, x, y, a, carry, work, changing, mv] of s.p) this._put(this.people, n, x, y, { a, carry, work, changing, mv, alive: 1, form: 0 });
+    this._settle();
+    for (const [n, x, y, a, carry, work, changing, mv] of s.p) this._put(this.people, n, x, y, { a, carry, work, changing, mv, alive: 1, form: 0 }, s.k);
     this._keep(this.people, new Set(s.p.map(p => p[0])));
-    for (const [id, x, y, a, name, mv] of s.w) this._put(this.beasts, id, x, y, { a, name, mv });
+    for (const [id, x, y, a, name, mv] of s.w) this._put(this.beasts, id, x, y, { a, name, mv }, s.k);
     this._keep(this.beasts, new Set(s.w.map(b => b[0])));
     this.bodies = s.b;
   }
@@ -83,21 +120,35 @@ export class Scene {
   // ── 進める ──
   update(dt) {
     this.t += dt;
-    const k = 1 - Math.exp(-dt * (this.mode === 'watch' ? 9 : 16));
-    for (const m of [this.people, this.beasts]) for (const e of m.values()) { e.x += (e.tx - e.x) * k; e.y += (e.ty - e.y) * k; }
+    if (this.mode === 'play' && this.off !== undefined) {                       // 届いた位置を 0.1 秒ぶんためて、その間を一定の速さでつなぐ
+      let k = (performance.now() - this.off) / 50 - 2;
+      if (k > this.k) { this.off += (k - this.k) * 50 * .25; k = this.k; }        // 知らせが遅れている
+      for (const m of [this.people, this.beasts]) for (const e of m.values()) {
+        const A = e.at; let i = A.length - 1; while (i > 0 && A[i][0] > k) i--;
+        const a = A[i], b = A[i + 1], u = b ? Math.min(1, Math.max(0, (k - a[0]) / (b[0] - a[0]))) : 0;
+        if (a) { e.x = b ? a[1] + (b[1] - a[1]) * u : a[1]; e.y = b ? a[2] + (b[2] - a[2]) * u : a[2]; }
+      }
+    } else {
+      const k = 1 - Math.exp(-dt * 9);
+      for (const m of [this.people, this.beasts]) for (const e of m.values()) { e.x += (e.tx - e.x) * k; e.y += (e.ty - e.y) * k; }
+    }
     const me = this.me;
     if (me) {
       const mag = Math.min(1, Math.hypot(this.input.x, this.input.y));
       const busy = me.form === 'to_beast' || me.form === 'to_human' || me.stun;
       const go = mag > .05 && !busy;
       if (go) {
+        me.idle = 0;
         const v = (me.form === 'beast' ? this.cfg.beast_speed : this.cfg.speed) * mag * dt, n = Math.hypot(this.input.x, this.input.y);
         [me.x, me.y] = this.world.slide(me.x, me.y, this.input.x / n * v, this.input.y / n * v, this.cfg.body_radius);
         me.a = Math.atan2(this.input.y, this.input.x);
-      } else me.a = me.sa;
+      } else { me.a = me.sa; me.idle = (me.idle || 0) + dt; }
       me.go = go;
-      const err = Math.hypot(me.sx - me.x, me.sy - me.y), q = 1 - Math.exp(-dt * (go ? (err > .7 ? 9 : 1.5) : 10));
-      me.x += (me.sx - me.x) * q; me.y += (me.sy - me.y) * q;
+      if (me.idle > .3 && !me.mv) me.fix = [me.sx - me.x, me.sy - me.y];         // 止まって落ち着いたら、サーバーの位置にそっと合わせる
+      const q = 1 - Math.exp(-dt * (go ? 9 : 5)), ox = me.fix[0] * q, oy = me.fix[1] * q;
+      me.x += ox; me.y += oy; me.fix[0] -= ox; me.fix[1] -= oy;
+      for (const p of me.path) { p[1] += ox; p[2] += oy; }
+      me.path.push([this.t, me.x, me.y]); while (me.path.length > 2 && me.path[0][0] < this.t - .6) me.path.shift();
     }
     this.bubbles = this.bubbles.filter(b => b.until > this.t);
     for (const f of this.floats) f.t += dt;
@@ -119,7 +170,7 @@ export class Scene {
     } else { const s = this.still ? 0 : this.t; x = 30 + Math.sin(s * .05) * 12; y = 15 + Math.sin(s * .037) * 6; z = Math.max(this.W / 26, this.H / 17); }
     const snapNow = this.mode === 'play' && this.last === 'play' && Math.hypot(v.x - x, v.y - y) < 3, q = this.last !== this.mode || dt === 0 ? 1 : 1 - Math.exp(-dt * 6);
     if (snapNow) { v.x = x; v.y = y; } else { v.x += (x - v.x) * q; v.y += (y - v.y) * q; }
-    v.z += (z - v.z) * (this.last !== this.mode ? 1 : 1 - Math.exp(-dt * 5));
+    v.z = Math.abs(z - v.z) < z * .002 ? z : v.z + (z - v.z) * (this.last !== this.mode ? 1 : 1 - Math.exp(-dt * 5));
     this.last = this.mode;
     v.cx = p.left + W / 2; v.cy = p.top + H / 2;
     if (this.mode === 'title') { v.cx = this.W / 2; v.cy = this.H / 2; }
@@ -135,7 +186,7 @@ export class Scene {
     c.fillStyle = '#10122b'; c.fillRect(0, 0, this.cv.width, this.cv.height);
     const k = v.z * d;
     c.setTransform(k, 0, 0, k, (v.cx - v.x * v.z) * d, (v.cy - v.y * v.z) * d);
-    c.imageSmoothingQuality = 'high';
+    c.imageSmoothingQuality = 'low';
     const [x0, y0] = this.toWorld(0, 0), [x1, y1] = this.toWorld(W, H);
     const sx = Math.max(0, x0), sy = Math.max(0, y0), ex = Math.min(w.w, x1), ey = Math.min(w.h, y1);
     if (ex > sx && ey > sy) c.drawImage(map.canvas, sx * map.P, sy * map.P, (ex - sx) * map.P, (ey - sy) * map.P, sx, sy, ex - sx, ey - sy);
@@ -165,8 +216,20 @@ export class Scene {
     const cover = e => e && Math.abs(e.x - t.x - .5) < .8 && e.y < t.y + .5 && e.y > t.y - 1.1;
     let hide = cover(this.me); if (!hide) for (const m of [this.people, this.beasts]) for (const e of m.values()) if (cover(e)) { hide = true; break; }
     if (hide) c.globalAlpha = .42;
-    c.drawImage(s, t.x - .35, t.y - 1.22, s.width / P, s.height / P);
+    const q = this._sized();
+    if (q) { const v = this.view, D = this.d; c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(q[t.v], Math.round(((t.x - .35 - v.x) * v.z + v.cx) * D), Math.round(((t.y - 1.22 - v.y) * v.z + v.cy) * D)); c.restore(); }
+    else c.drawImage(s, t.x - .35, t.y - 1.22, s.width / P, s.height / P);
     c.globalAlpha = 1;
+  }
+  // 木の絵を、今の拡大率に合わせて 1 度だけ作り直しておく（毎コマの拡大縮小をなくす）。拡大率が動いている間は使わない
+  _sized() {
+    const k = this.view.z * this.d, z = this.trees;
+    if (z?.k === k && z.map === this.map) return z.at;
+    if (this.sizing?.k !== k) { this.sizing = { k, t: this.t }; return null; }
+    if (this.t - this.sizing.t < .15) return null;
+    const at = this.map.sprites.map(s => { const w = Math.max(1, Math.round(s.width / this.map.P * k)), h = Math.max(1, Math.round(s.height / this.map.P * k)), cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(s, 0, 0, w, h); return cv; });
+    this.trees = { k, at, map: this.map };
+    return at;
   }
   _person(c, n, e) {
     const o = { name: n, angle: e.a, moving: e.mv, t: this.t, item: e.carry, seed: e.seed };
@@ -209,31 +272,44 @@ export class Scene {
     let i = TINTS.findIndex(q => q[0] >= m); if (i < 0) i = TINTS.length - 1; if (i === 0) i = 1;
     const [t0, a] = TINTS[i - 1], [t1, b] = TINTS[i], k = Math.min(1, Math.max(0, (m - t0) / (t1 - t0)));
     const col = a.map((q, j) => Math.round(q + (b[j] - q) * k));
-    c.globalCompositeOperation = 'multiply'; c.fillStyle = `rgb(${col})`; c.fillRect(x, y, x1 - x, y1 - y);
+    this.tint = col;
+    c.globalCompositeOperation = 'multiply'; c.fillStyle = `rgb(${col})`;
+    if (this.mode === 'play' && this.me) { c.beginPath(); c.arc(this.me.x, this.me.y, this.sight + .1, 0, TAU); c.fill(); }      // 視野の外は暗がりに沈むので、見えている所だけ染める
+    else c.fillRect(x, y, x1 - x, y1 - y);
     c.globalCompositeOperation = 'lighter';
     const dusk = 1 - (col[0] + col[1] + col[2]) / 765;
     for (const [id, r, rgb] of this.cfg?.day_bell ? LIGHTS : [...LIGHTS, ...this.world.bells.map(b => [b.id, 2, '255,176,84'])]) {
       const s = this.world.spots[id];
       if (!s || s.x < x - r || s.x > x1 + r || s.y < y - r || s.y > y1 + r) continue;
+      if (this.mode === 'play' && this.me && Math.hypot(s.x - this.me.x, s.y - this.me.y) > this.sight + r) continue;
       const R = r * (1 + Math.sin(this.t * 7 + s.x) * .03), g = c.createRadialGradient(s.x, s.y, 0, s.x, s.y, R);
       g.addColorStop(0, `rgba(${rgb},${.2 + dusk * .75})`); g.addColorStop(1, `rgba(${rgb},0)`);
       c.fillStyle = g; c.fillRect(s.x - R, s.y - R, R * 2, R * 2);
     }
     c.globalCompositeOperation = 'source-over';
   }
+  // 暗がり。視野を囲む四角の中だけを、小さな別の画面で切り抜いて重ねる（外側は一色で塗るだけ）
   _darkness(c) {
-    const { f, fog, view: v } = this, me = this.me, R = this.sight, q = v.z / 2;
+    const { f, fog, view: v } = this, me = this.me, R = this.sight, side = 2 * R + .2, n = Math.max(64, Math.ceil(side * v.z / 2)), q = n / side;
+    if (fog.width !== n) fog.width = fog.height = n;
+    const rgb = me.form === 'beast' ? [26, 8, 30] : [13, 16, 44], a = .84, D = this.d;
+    // 視野の外には _light の色をかけていないので、そのぶん暗がりの色で合わせる（合わせないと、夕方に視野の縁が輪に見える）
+    const out = `rgba(${rgb.map((v, i) => Math.max(0, Math.round(v - 200 * (1 - this.tint[i] / 255) * (1 - a) / a)))},${a})`;
     f.setTransform(1, 0, 0, 1, 0, 0);
-    f.globalCompositeOperation = 'source-over'; f.clearRect(0, 0, fog.width, fog.height);
-    f.fillStyle = me.form === 'beast' ? 'rgba(26,8,30,.86)' : 'rgba(13,16,44,.84)'; f.fillRect(0, 0, fog.width, fog.height);
+    f.globalCompositeOperation = 'source-over'; f.clearRect(0, 0, n, n);
+    f.fillStyle = out; f.fillRect(0, 0, n, n);
+    f.setTransform(q, 0, 0, q, (side / 2 - me.x) * q, (side / 2 - me.y) * q);
+    f.globalCompositeOperation = 'source-atop'; f.fillStyle = `rgb(${rgb})`; f.beginPath(); f.arc(me.x, me.y, R + .1, 0, TAU); f.fill();
     f.globalCompositeOperation = 'destination-out';
-    f.setTransform(q, 0, 0, q, (v.cx - v.x * v.z) / 2, (v.cy - v.y * v.z) / 2);
     const g = f.createRadialGradient(me.x, me.y, 0, me.x, me.y, R);
     g.addColorStop(0, '#000'); g.addColorStop(.93, '#000'); g.addColorStop(1, 'rgba(0,0,0,0)');
     f.fillStyle = g; f.beginPath();
     this.world.fov(me.x, me.y, R).forEach(([x, y], i) => i ? f.lineTo(x, y) : f.moveTo(x, y));
     f.closePath(); f.fill();
-    c.save(); c.setTransform(this.d, 0, 0, this.d, 0, 0); c.drawImage(fog, 0, 0, fog.width * 2, fog.height * 2); c.restore();
+    const [px, py] = this.toScreen(me.x - side / 2, me.y - side / 2), W = this.cv.width, H = this.cv.height;
+    const x0 = Math.round(px * D), y0 = Math.round(py * D), x1 = Math.round((px + side * v.z) * D), y1 = Math.round((py + side * v.z) * D);      // 継ぎ目が出ないように、画素の境目にそろえる
+    c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.imageSmoothingQuality = 'low'; c.drawImage(fog, x0, y0, x1 - x0, y1 - y0);
+    c.fillStyle = out; c.fillRect(0, 0, W, y0); c.fillRect(0, y1, W, H - y1); c.fillRect(0, y0, x0, y1 - y0); c.fillRect(x1, y0, W - x1, y1 - y0); c.restore();
   }
   _snowfall(c, x0, y0, x1, y1) {
     if (this.still) return;

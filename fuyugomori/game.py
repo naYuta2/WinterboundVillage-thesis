@@ -81,6 +81,7 @@ class Command:
     act: str = ""             # work（作業）・ring（鐘。day_bell のときだけ）・attack（襲う）・change（狼になる／人に戻る。beast_form のときだけ）
     target: str = ""          # work なら支度の id（省略すると、その場でできるもの）
     say: str = ""             # 立ち話
+    nudge: bool = False       # 止まる位置の端数を詰めるだけの動き（向きも足跡も変えない。人間の操作だけが使う）
 
 
 @dataclass
@@ -390,11 +391,13 @@ class Game:
         if d > 0.05 and not busy:
             p.work = None                                # 動いたら作業はやめる
             v = (self.cfg.beast_speed if p.form == "beast" else self.cfg.speed) * DT * min(1.0, d)
-            p.angle = math.atan2(c.my, c.mx)
+            if not c.nudge:
+                p.angle = math.atan2(c.my, c.mx)
             nx, ny = self.village.slide(p.x, p.y, c.mx / d * v, c.my / d * v, self.cfg.body_radius)
-            p.moving = math.hypot(nx - p.x, ny - p.y) > v * .1
+            p.moving = not c.nudge and math.hypot(nx - p.x, ny - p.y) > v * .1
             p.x, p.y = nx, ny
-            self._leave_print(p)
+            if not c.nudge:
+                self._leave_print(p)
         if busy:
             return
         if c.act == "work":

@@ -130,6 +130,33 @@ def test_input_moves_only_my_own_seat(table):
     t.run(.5)
 
 
+def test_player_stops_where_the_screen_stopped(table):
+    """歩くのは 0.05 秒きざみなので、止まる位置に端数が出る。画面で止まった所まで、普段の速さで詰める"""
+    t = table(day_seconds=60)
+    a = t.join(name="アキラ", role="villager")
+    t.send(a, "start")
+    t.run(9.1)
+    g = t.room.session.game
+    p = g.players["アキラ"]
+    p.x, p.y = 31.0, 21.0
+    t.send(a, "input", mx=1, my=0)
+    t.run(.5)
+    x, angle = p.x, p.angle
+    t.send(a, "input", mx=0, my=0, x=x - .08, y=21.0)                    # 行きすぎていた：向きは変えずに戻る
+    t.run(.05)
+    assert abs(p.x - (x - .08)) < .01 and p.angle == angle and not p.moving
+    t.send(a, "input", mx=0, my=0, x=p.x + .3, y=21.0)
+    was = p.x
+    t.run(.05)
+    assert 0 < p.x - was <= g.cfg.speed / 20 + 1e-9                      # 1 tick に進むのは、普段の速さまで
+    t.run(.5)
+    was = p.x
+    for bad in (dict(x=p.x + 5, y=21.0), dict(x="なぞ", y=None), dict(x=float("nan"), y=1), dict(x=1)):
+        t.send(a, "input", mx=0, my=0, **bad)                            # 遠い位置や、おかしな値では動かない
+        t.run(.3)
+        assert p.x == was
+
+
 def test_speaking_and_voting_reach_the_meeting(table):
     t = table(day_seconds=20)
     a = t.join(name="アキラ", role="villager")

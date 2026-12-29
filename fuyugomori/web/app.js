@@ -267,16 +267,16 @@ function input(now) {
   if (app.screen !== 'play' || app.dead || app.paused || !$('cover').hidden) x = y = 0;
   scene.input = { x, y };
   const key = `${x.toFixed(2)},${y.toFixed(2)}`;
-  if (app.screen === 'play' && (key !== sent || (key !== '0.00,0.00' && now - sentAt > 400))) { sent = key; sentAt = now; app.send({ t: 'input', mx: +x.toFixed(3), my: +y.toFixed(3) }); }
+  if (app.screen === 'play' && (key !== sent || (key !== '0.00,0.00' && now - sentAt > 400))) { sent = key; sentAt = now; app.send({ t: 'input', mx: +x.toFixed(3), my: +y.toFixed(3), ...(!x && !y && scene.me ? { x: +scene.me.x.toFixed(3), y: +scene.me.y.toFixed(3) } : {}) }); }      // 止まるときは、止まった位置も伝える
 }
 
 let before = performance.now(), miniAt = 0;
 function loop(now) {
-  const dt = Math.min(.1, (now - before) / 1000); before = now;
+  const dt = Math.min(.1, (now - before) / 1000), gap = now - before; before = now;
   if (app.world && !['meeting', 'over', 'loading'].includes(app.screen)) {
     input(now);
     if (app.replay) app.replay.update(dt);
-    scene.update(dt); scene.draw();
+    scene.update(dt); scene.draw(); scene.adapt(gap);
     if (scene.me?.go) play(scene.me.form === 'beast' ? 'paw' : 'step');
     if (now - miniAt > 200) { miniAt = now; if (app.screen === 'play' && !$('mini').hidden) paintMap($('mini').firstElementChild, 180, false); if (!$('bigmap').hidden) { const c = $('bigmap').querySelector('canvas'); paintMap(c, Math.round(c.getBoundingClientRect().width) || 800, true); } }
   }
