@@ -68,7 +68,7 @@ class Session:
 
     def _day_tick(self) -> None:
         g = self.game
-        g.step({n: self.controllers[n].act() for n in g.alive()})
+        g.step({n: self.controllers[n].act() for n in g.active()})
         if self.recorder:
             self.recorder.tick()
         if g.phase == "meeting":
@@ -118,6 +118,9 @@ class Session:
             self.recorder.meeting(m)
         for n in m.alive:
             self.controllers[n].on_meeting_end(m)
+        for n in self.game.crows():
+            if n not in m.alive:
+                self.controllers[n].overhear(m)
         self._drain()
         self._maybe_finish()
 
@@ -144,7 +147,7 @@ class Session:
             self.start()
         while not self.over:
             if self.meeting is None:
-                while not all(self.controllers[n].ready() for n in self.game.alive()):
+                while not all(self.controllers[n].ready() for n in self.game.active()):
                     time.sleep(0.005)
                 self._day_tick()
                 continue
@@ -171,7 +174,7 @@ class Session:
         if self.over:
             return
         if self.meeting is None:
-            if wait_for_llm and not all(self.controllers[n].ready() for n in self.game.alive()):
+            if wait_for_llm and not all(self.controllers[n].ready() for n in self.game.active()):
                 return
             self._day_tick()
             if self.meeting:

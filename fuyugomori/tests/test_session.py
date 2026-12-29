@@ -72,8 +72,8 @@ def test_attack_is_recorded_only_by_the_real_witnesses(played, tmp_path):
         if seed != 5:
             s.run()
         truth = {(k["tick"], k["killer"], k["victim"], w) for k in s.game.kills for w in k["witnesses"]}
-        wrote = {(e["tick"], e["data"]["who"], e["data"]["victim"], n) for n, m in s.game.memories.items() for e in m.entries if e["kind"] == "attack"}
-        assert wrote == truth
+        wrote = {(e["tick"], e["data"]["who"], e["data"]["victim"], n) for n, m in s.game.memories.items() for e in m.entries if e["kind"] == "attack" and not e.get("crow")}
+        assert wrote == truth                                               # 空から見ていたカラスの記録は、生きている人の目撃とは別（crow の印が付く）
 
 
 def test_records_hold_only_what_was_in_sight(played):

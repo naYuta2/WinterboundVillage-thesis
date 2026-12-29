@@ -24,7 +24,7 @@ SETTLE_TICKS = 10     # 場所の境目でのちらつきを、移動として�
 KIND_LABELS = {
     "dawn": "朝", "move": "移動", "seen": "目撃", "pick": "支度", "drop": "支度", "fake_pick": "支度のふり", "fake_drop": "支度のふり",
     "body": "亡骸", "attack": "正体", "beast": "狼", "change": "正体", "paw": "足跡", "said": "立ち話", "heard": "立ち話",
-    "to_beast": "変身", "to_human": "変身", "kill": "襲撃", "dead": "死亡",
+    "to_beast": "変身", "to_human": "変身", "kill": "襲撃", "dead": "死亡", "caw": "鳴き声",
     "meeting": "寄り合い", "exile": "追放",
 }
 
@@ -48,7 +48,7 @@ class Memory:
     def add(self, kind: str, tick: Optional[int] = None, place: Optional[str] = None, **data: Any) -> dict:
         t = self.g.tick if tick is None else tick
         e = {"tick": t, "end": None, "day": self.g.day_of(t), "clock": self.g.clock(t),
-             "place": self.here if place is None else place, "kind": kind, "data": data}
+             "place": self.here if place is None else place, "kind": kind, "data": data, **({"crow": True} if self.p.crow else {})}
         self.entries.append(e)
         return e
 
@@ -86,7 +86,7 @@ class Memory:
         for n in p.seen.beasts:
             self._see_beast(n)
         for n in p.seen.bodies:
-            if n not in self._bodies and not (p.is_wolf and self._killed(n)):
+            if n not in self._bodies and n != p.name and not (p.is_wolf and self._killed(n)):
                 self._bodies.add(n)
                 self._find_body(n)
         for q in p.seen.paws:
@@ -188,8 +188,13 @@ class Memory:
             self.proven.setdefault(killer, e)
             self._bodies.add(victim)                    # 亡骸を「見つけた」とは書かない
 
-    def on_dead(self) -> None:
-        self.add("dead")
+    def on_dead(self, killer: str) -> None:
+        e = self.add("dead", by=killer)
+        if killer:
+            self.proven.setdefault(killer, e)
+
+    def on_caw(self, rec: dict) -> None:
+        self.add("caw", area=rec["area"], band=rec["band"], mimic=rec["mimic"])
 
     def on_talk(self, who: str, text: str, visible: bool = True) -> None:
         self.add("said" if who == self.p.name else "heard", who=who, text=text, visible=visible)
@@ -237,6 +242,8 @@ class Memory:
     # ── 文にする ──
     def text(self, e: dict) -> str:
         d, kind = e["data"], e["kind"]
+        if kind == "dawn" and e.get("crow"):
+            return f"{e['day']}日目の朝。カラスになって、集会所の屋根にいる"
         if kind == "dawn":
             s = f"{e['day']}日目の朝。集会所を出た。村にいるのは自分と{'、'.join(d['alive'])}" if d["alive"] else "朝になった"
             return s + (f"。欠けた人の支度を引き継いだ（{'、'.join(d['inherited'])}）" if d["inherited"] else "")
@@ -289,7 +296,9 @@ class Memory:
         if kind == "kill":
             return f"{d['victim']}を襲って殺した。" + (f"{'と'.join(d['watched'])}が見える所にいた" if d["watched"] else "周りに誰も見えなかった")
         if kind == "dead":
-            return "人狼に襲われて死んだ"
+            return f"{d['by'] or '人狼'}に襲われて死んだ"
+        if kind == "caw":
+            return f"{d['area']}のほうで鳴い{'てみせた（鳴きまね）' if d['mimic'] else 'た'}。寄り合いで{d['band']}のこととして伝わる"
         if kind == "meeting":
             why = f"{d['caller']}が{d['bell']}の鐘を鳴らした" if d["reason"] == "bell" else "日が暮れた"
             miss = f"。点呼で{'と'.join(d['missing'])}が死んだと分かった" if d["missing"] else "。欠けた人はいなかった"
@@ -307,7 +316,7 @@ class Memory:
         when = f"{e['day']}日目 {e['clock']}"
         if e["end"] is not None and e["end"] > e["tick"] and self.g.clock(e["end"]) != e["clock"]:
             when += f"〜{self.g.clock(e['end'])}"
-        return f"{when} [{e['place']}] {KIND_LABELS[e['kind']]}：{self.text(e)}"
+        return f"{when} [{e['place']}] {'カラス・' if e.get('crow') else ''}{KIND_LABELS[e['kind']]}：{self.text(e)}"
 
     def log(self, day: Optional[int] = None) -> str:
         """記録の全文（day を渡すと、その日だけ）。見えはじめの時刻の順"""

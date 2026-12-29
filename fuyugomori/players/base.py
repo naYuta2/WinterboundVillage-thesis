@@ -93,6 +93,15 @@ class View:
         return self._g.prey(self.me)
 
     @property
+    def dawn(self) -> int:
+        """今日の朝の tick"""
+        return self._g.day_start
+
+    @property
+    def can_caw(self) -> bool:
+        return self._g.can_caw(self.me)
+
+    @property
     def hungry(self) -> bool:
         return self._g.hungry(self.me)
 
@@ -275,6 +284,9 @@ class Controller:
 
     def on_meeting_end(self, meeting: "Meeting") -> None:
         """寄り合いの結果が出たあとに呼ばれる"""
+
+    def overhear(self, meeting: "Meeting") -> None:
+        """カラスとして聞いていた寄り合いが終わったあとに呼ばれる"""
 
     def close(self) -> None:
         """試合の終わり"""

@@ -221,7 +221,9 @@ class Meeting:
         out += [f"{b['victim']}の亡骸は{b['place']}にあった" for b in c["bodies"]]
         if c["ledger"] is not None:
             items = "、".join(f"{k}{v}" for k, v in c["ledger"].items()) or "なし"
-            out.append(f"帳簿：今日納められた品は {items}")
+            out.append(f"帳簿：今日納められた品は {items}" + (f"。ほかに、カラスが運んできた品が {c['crow_goods']} つ" if c["crow_goods"] else ""))
+        if c["caw"] is not None:
+            out.append(f"カラス：{c['caw']['band']}、{c['caw']['area']}のほうで鳴く声がした" if c["caw"] else "カラス：今日は鳴かなかった")
         out.append(f"冬支度：村全体で {c['total']} のうち {c['done']} が済んだ")
         return out
 

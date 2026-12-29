@@ -69,11 +69,11 @@ kbd { font: 700 11px/1 var(--text); padding: 3px 6px; border-radius: 5px; backgr
 /* ── 支度の時間 ── */
 [data-screen="play"] #hud, [data-screen="watch"] #hud, [data-screen="replay"] #hud { display: block; }
 #hud > * { position: fixed; }
-.hud-tl { top: 14px; left: 14px; width: 262px; display: grid; gap: 8px; pointer-events: none; }
+.hud-tl { top: 14px; left: 14px; width: 262px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; pointer-events: none; }
 .hud-tl .slab { pointer-events: auto; }
 .hud-tr { top: 14px; right: 14px; display: grid; gap: 8px; justify-items: end; }
 .tools { display: flex; gap: 6px; }
-#clock { display: grid; grid-template-columns: 54px 1fr auto; align-items: center; gap: 10px; padding: 8px 14px 8px 10px; }
+#clock { width: max-content; min-width: 100%; white-space: nowrap; display: grid; grid-template-columns: 54px 1fr auto; align-items: center; gap: 10px; padding: 8px 14px 8px 10px; }
 #clock b { font: 400 21px/1.2 var(--title); margin-right: 8px; }
 #clock span { font-variant-numeric: tabular-nums; }
 #place { font-size: 13px; color: var(--mist); }
@@ -209,7 +209,7 @@ button.seat { cursor: default; } button.seat.can { cursor: pointer; background: 
   .sign > * { writing-mode: horizontal-tb; } .sign { display: grid; text-align: center; padding: 14px 0 0; gap: 2px; } .sign h1 { font-size: 46px; } .sign p { font-size: 17px; line-height: 1.6; letter-spacing: .06em; white-space: normal; } .sign br { display: none; }
   .desk { padding: 16px; border-radius: 16px; } .picks { grid-template-columns: 1fr 1fr; }
   .hud-tl { top: 8px; left: 8px; width: 196px; } .hud-tr { top: 8px; right: 8px; } #btn-map { display: none; } .tools { gap: 4px; flex-wrap: wrap; justify-content: end; max-width: 150px; } .tool { padding: 5px 9px; }
-  #clock { grid-template-columns: 1fr auto; padding: 6px 10px; } .sun { display: none; } #clock b { font-size: 18px; } #mini { width: 118px; }
+  #clock { grid-template-columns: 1fr auto; padding: 6px 10px; } .dusk #place { display: none; } .sun { display: none; } #clock b { font-size: 18px; } #mini { width: 118px; }
   #chores { padding: 7px 9px; } .chore { font-size: 12px; } .chore small { display: none; } #notes { display: none; } #feed { left: 8px; bottom: 64px; width: min(300px, 80vw); max-height: 18vh; }
   #roster button { font-size: 12px; } #saybar { bottom: 104px; }
   [data-screen="replay"] #feed { left: 8px; right: 8px; width: auto; top: auto; bottom: 122px; max-height: 26vh; } #player { left: 8px; right: 8px; bottom: 8px; flex-wrap: wrap; } #player input { flex: 1 0 100%; }

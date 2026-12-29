@@ -1,5 +1,5 @@
 // 村の画面：カメラ、視野の闇、人や狼の動き、灯り、雪
-import { drawVillager, drawWolf, drawBody, drawChanging, drawItem, drawBell, drawBellBody, drawLantern, drawSheep, drawWaterwheel, flame, renderMap } from './art.js';
+import { drawVillager, drawWolf, drawCrow, drawBody, drawChanging, drawItem, drawBell, drawBellBody, drawLantern, drawSheep, drawWaterwheel, flame, renderMap } from './art.js';
 
 const TAU = Math.PI * 2;
 export const FONT = '"Zen Maru Gothic","Hiragino Maru Gothic ProN","BIZ UDPGothic","Yu Gothic UI","Noto Sans JP","IPAGothic",sans-serif';
@@ -24,7 +24,7 @@ export class Scene {
     this.resize();
   }
   reset() {
-    this.people = new Map(); this.beasts = new Map(); this.bodies = []; this.prints = [];
+    this.people = new Map(); this.beasts = new Map(); this.crows = new Map(); this.bodies = []; this.prints = [];
     this.me = null; this.sight = 5; this.minutes = 600; this.bubbles = []; this.follow = ''; this.targets = []; this.bells = null;
     this.input = { x: 0, y: 0 }; this.roles = {}; this.mates = []; this.floats = []; this.cuts = []; this.flash = 0; this.ring = 0;
   }
@@ -89,25 +89,29 @@ export class Scene {
     const m = s.me;
     if (!this.me || Math.hypot(this.me.x - m.x, this.me.y - m.y) > 1.8) this.me = { x: m.x, y: m.y, path: [], fix: [0, 0] };
     this._tick(s.k);
-    Object.assign(this.me, { name: seat, sx: m.x, sy: m.y, form: m.form, carry: m.carry, work: m.work, stun: m.stun, sa: m.a, mv: m.mv, fl: m.fl });
+    Object.assign(this.me, { name: seat, sx: m.x, sy: m.y, form: m.form, carry: m.carry, work: m.work, stun: m.stun, sa: m.a, mv: m.mv, fl: m.fl, crow: !!m.crow });
+    if (m.crow) this.sight = this.cfg.sight_villager;
     this._settle();
     for (const [n, x, y, a, carry, work, changing, mv] of s.p) this._put(this.people, n, x, y, { a, carry, work, changing, mv, alive: 1, form: 0 }, s.k);
     this._keep(this.people, new Set(s.p.map(p => p[0])));
     for (const [id, x, y, a, name, mv] of s.w) this._put(this.beasts, id, x, y, { a, name, mv }, s.k);
     this._keep(this.beasts, new Set(s.w.map(b => b[0])));
+    for (const [n, x, y, a, carry, mv] of s.c || []) this._put(this.crows, n, x, y, { a, carry, mv }, s.k);
+    this._keep(this.crows, new Set((s.c || []).map(q => q[0])));
     this.bodies = s.b;
   }
   frame(f, names) {
     this.mode = 'watch'; this.me = null;
     if (f.min !== undefined) this.minutes = f.min;
-    const alive = new Set(), beasts = new Set();
+    const alive = new Set(), beasts = new Set(), crows = new Set();
     f.p.forEach(([x, y, a, live, form, carry, work, prog, mv], i) => {
       const n = names[i];
+      if (form === 4) { crows.add(n); this._put(this.crows, n, x, y, { a, carry, mv }); return; }
       if (!live) return;
       if (form === 2) { beasts.add(n); this._put(this.beasts, n, x, y, { a, name: n, mv }); }
       else { alive.add(n); this._put(this.people, n, x, y, { a, carry, work: work && [work, prog], changing: form, mv, alive: 1 }); }
     });
-    this._keep(this.people, alive); this._keep(this.beasts, beasts);
+    this._keep(this.people, alive); this._keep(this.beasts, beasts); this._keep(this.crows, crows);
     this.bodies = f.b;
   }
   say(who, text, x, y) {
@@ -123,14 +127,14 @@ export class Scene {
     if (this.mode === 'play' && this.off !== undefined) {                       // 届いた位置を 0.1 秒ぶんためて、その間を一定の速さでつなぐ
       let k = (performance.now() - this.off) / 50 - 2;
       if (k > this.k) { this.off += (k - this.k) * 50 * .25; k = this.k; }        // 知らせが遅れている
-      for (const m of [this.people, this.beasts]) for (const e of m.values()) {
+      for (const m of [this.people, this.beasts, this.crows]) for (const e of m.values()) {
         const A = e.at; let i = A.length - 1; while (i > 0 && A[i][0] > k) i--;
         const a = A[i], b = A[i + 1], u = b ? Math.min(1, Math.max(0, (k - a[0]) / (b[0] - a[0]))) : 0;
         if (a) { e.x = b ? a[1] + (b[1] - a[1]) * u : a[1]; e.y = b ? a[2] + (b[2] - a[2]) * u : a[2]; }
       }
     } else {
       const k = 1 - Math.exp(-dt * 9);
-      for (const m of [this.people, this.beasts]) for (const e of m.values()) { e.x += (e.tx - e.x) * k; e.y += (e.ty - e.y) * k; }
+      for (const m of [this.people, this.beasts, this.crows]) for (const e of m.values()) { e.x += (e.tx - e.x) * k; e.y += (e.ty - e.y) * k; }
     }
     const me = this.me;
     if (me) {
@@ -139,8 +143,9 @@ export class Scene {
       const go = mag > .05 && !busy;
       if (go) {
         me.idle = 0;
-        const v = (me.form === 'beast' ? this.cfg.beast_speed : this.cfg.speed) * mag * dt, n = Math.hypot(this.input.x, this.input.y);
-        [me.x, me.y] = this.world.slide(me.x, me.y, this.input.x / n * v, this.input.y / n * v, this.cfg.body_radius);
+        const v = (me.crow ? this.cfg.crow_speed : me.form === 'beast' ? this.cfg.beast_speed : this.cfg.speed) * mag * dt, n = Math.hypot(this.input.x, this.input.y);
+        if (me.crow) { me.x = Math.min(this.world.w - .5, Math.max(.5, me.x + this.input.x / n * v)); me.y = Math.min(this.world.h - .5, Math.max(.5, me.y + this.input.y / n * v)); }
+        else [me.x, me.y] = this.world.slide(me.x, me.y, this.input.x / n * v, this.input.y / n * v, this.cfg.body_radius);
         me.a = Math.atan2(this.input.y, this.input.x);
       } else { me.a = me.sa; me.idle = (me.idle || 0) + dt; }
       me.go = go;
@@ -164,7 +169,7 @@ export class Scene {
     let x, y, z;
     if (this.mode === 'play' && this.me) { x = this.me.x; y = this.me.y - .2; z = Math.min(W, H) / (2 * this.sight + 1.7); }
     else if (this.mode === 'watch') {
-      const e = this.people.get(this.follow) || this.beasts.get(this.follow), fit = Math.min(W / w.w, H / w.h);
+      const e = this.people.get(this.follow) || this.beasts.get(this.follow) || this.crows.get(this.follow), fit = Math.min(W / w.w, H / w.h);
       if (e) { x = e.x; y = e.y; z = Math.max(fit * 1.6, Math.min(W, H) / 17) * this.zoom; }
       else { z = fit * this.zoom; x = this.pan?.x ?? w.w / 2; y = this.pan?.y ?? w.h / 2; }
     } else { const s = this.still ? 0 : this.t; x = 30 + Math.sin(s * .05) * 12; y = 15 + Math.sin(s * .037) * 6; z = Math.max(this.W / 26, this.H / 17); }
@@ -198,10 +203,12 @@ export class Scene {
     for (const [n, x, y] of this.bodies) list.push([y - .2, () => drawBody(c, x, y, n)]);
     for (const [n, e] of this.people) list.push([e.y, () => this._person(c, n, e)]);
     for (const e of this.beasts.values()) list.push([e.y, () => drawWolf(c, e.x, e.y, { angle: e.a, moving: e.mv, t: this.t })]);
-    if (this.me) list.push([this.me.y + .001, () => this._self(c)]);
+    if (this.me && !this.me.crow) list.push([this.me.y + .001, () => this._self(c)]);
     if (this.mode === 'title') for (const [n, x, y, a, item] of TITLE_CAST) list.push([y, () => drawVillager(c, x, y, { name: n, angle: a, t: this.t, item, seed: x })]);
     list.sort((a, b) => a[0] - b[0]);
     for (const [, f] of list) f();
+    for (const [n, e] of this.crows) drawCrow(c, e.x, e.y, { angle: e.a, moving: e.mv, t: this.t, item: e.carry, seed: e.seed });      // カラスは、木や屋根の上を飛ぶ
+    if (this.me?.crow) this._self(c);
     this._light(c, sx, sy, ex, ey);
     if (this.mode === 'play' && this.me) this._darkness(c);
     this._snowfall(c, x0, y0, x1, y1);
@@ -214,7 +221,7 @@ export class Scene {
   _tree(c, t) {
     const s = this.map.sprites[t.v], P = this.map.P;
     const cover = e => e && Math.abs(e.x - t.x - .5) < .8 && e.y < t.y + .5 && e.y > t.y - 1.1;
-    let hide = cover(this.me); if (!hide) for (const m of [this.people, this.beasts]) for (const e of m.values()) if (cover(e)) { hide = true; break; }
+    let hide = !this.me?.crow && cover(this.me); if (!hide) for (const m of [this.people, this.beasts]) for (const e of m.values()) if (cover(e)) { hide = true; break; }
     if (hide) c.globalAlpha = .42;
     const q = this._sized();
     if (q) { const v = this.view, D = this.d; c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(q[t.v], Math.round(((t.x - .35 - v.x) * v.z + v.cx) * D), Math.round(((t.y - 1.22 - v.y) * v.z + v.cy) * D)); c.restore(); }
@@ -239,7 +246,8 @@ export class Scene {
   _self(c) {
     const m = this.me, o = { name: m.name, angle: m.a ?? 1.57, moving: m.go || m.mv, t: this.t, item: m.carry };
     c.beginPath(); c.ellipse(m.x, m.y + .2, .36, .13, 0, 0, TAU); c.strokeStyle = 'rgba(255,214,110,.9)'; c.lineWidth = .035; c.stroke();
-    if (m.form === 'beast') drawWolf(c, m.x, m.y, { angle: m.a, moving: m.go, t: this.t });
+    if (m.crow) drawCrow(c, m.x, m.y, { angle: m.a, moving: m.go, t: this.t, item: m.carry });
+    else if (m.form === 'beast') drawWolf(c, m.x, m.y, { angle: m.a, moving: m.go, t: this.t });
     else if (m.form !== 'human') drawChanging(c, m.x, m.y, o, .7);
     else drawVillager(c, m.x, m.y + this._nudge(m.work), o);
   }
@@ -304,7 +312,8 @@ export class Scene {
     const g = f.createRadialGradient(me.x, me.y, 0, me.x, me.y, R);
     g.addColorStop(0, '#000'); g.addColorStop(.93, '#000'); g.addColorStop(1, 'rgba(0,0,0,0)');
     f.fillStyle = g; f.beginPath();
-    this.world.fov(me.x, me.y, R).forEach(([x, y], i) => i ? f.lineTo(x, y) : f.moveTo(x, y));
+    if (me.crow) f.arc(me.x, me.y, R, 0, TAU);                                    // カラスは上から見るので、さえぎられない
+    else this.world.fov(me.x, me.y, R).forEach(([x, y], i) => i ? f.lineTo(x, y) : f.moveTo(x, y));
     f.closePath(); f.fill();
     const [px, py] = this.toScreen(me.x - side / 2, me.y - side / 2), W = this.cv.width, H = this.cv.height;
     const x0 = Math.round(px * D), y0 = Math.round(py * D), x1 = Math.round((px + side * v.z) * D), y1 = Math.round((py + side * v.z) * D);      // 継ぎ目が出ないように、画素の境目にそろえる
@@ -370,6 +379,7 @@ export class Scene {
     if (z > 9) {
       for (const [n, x, y] of this.bodies) tag(x, y, n + 'の亡骸', '#ff9c93', .5);
       for (const [n, e] of this.people) tag(e.x, e.y, n, wolfish(n) ? '#ff8f7d' : '#fff', e.work && this.mode === 'watch' ? 1.32 : .85);
+      for (const [n, e] of this.crows) tag(e.x, e.y, n, wolfish(n) ? '#ff8f7d' : '#c9c6e6', .95);
       for (const e of this.beasts.values()) tag(e.x, e.y, e.name || '狼', '#ff8f7d', .95);
     }
     if (this.me) tag(this.me.x, this.me.y, this.me.name, '#ffd76e', this.me.work ? 1.32 : this.me.form === 'beast' ? .95 : .85);

@@ -15,6 +15,7 @@ import random
 from collections import defaultdict
 from typing import TYPE_CHECKING, Iterable, Optional
 
+from ..game import BANDS
 from ..meeting import Speech
 from ..words import parse, speak
 from .base import View
@@ -24,7 +25,9 @@ if TYPE_CHECKING:
 
 ROADS = ("北の道", "西の道", "東の道")
 WINDOW = 25.0          # 亡くなったころの前後（村の時計の分）
-ALIBI = 0.2            # アリバイのない人を、どれだけ強く疑うか（ボットの村人の強さ。0 なら消去法を使わない）
+ALIBI = 0.03           # アリバイのない人を、どれだけ強く疑うか（ボットの村人の強さ。0 なら消去法を使わない）
+
+CAW = 0.08             # カラスが鳴いた方面で、そのころ見かけた人を、どれだけ疑うか
 
 
 class Mind:
@@ -89,6 +92,7 @@ class Mind:
         """寄り合いの始め。前の日までの疑いは少し薄め、今日の自分の記録から見直す"""
         self._reset()
         self.ledger = meeting.call["ledger"]
+        self._hear_caw(meeting.call["caw"])
         for n in self.sus:
             self.sus[n] = self.prior + (self.sus[n] - self.prior) * 0.8
         for n in self.m.proven:
@@ -114,6 +118,24 @@ class Mind:
                 for n in self.others():
                     if any(p == d["where"] for _, _, p in self.sightings(n, t - 15 * sec, t - 2 * sec)):
                         self.reason(n, 0.2, dict(k="sus", who=n, why="trail", place=d["where"], t=t))
+
+    def _hear_caw(self, caw: Optional[dict]) -> None:
+        """読み上げられた鳴き声。その方面・時間帯に見かけた人を少し疑う（追放された人狼がいれば、鳴きまねかもしれないので半分に）"""
+        self.caw = None
+        if not caw:
+            return
+        t0, t1 = next((a, b) for n, a, b in BANDS if n == caw["band"])
+        faked = self.v.cfg.crow_mimic and any(r != "villager" for r in self.v.exiled.values())
+        self.caw = {"places": set(self.v.village.areas[caw["area"]]), "t0": t0, "t1": t1, "band": caw["band"], "weight": 0.5 if faked else 1.0, "faked": faked}
+        for n in self.others():
+            hit = next((p for a, b, p in self.sightings(n, t0, t1) if p in self.caw["places"]), None)
+            if hit:
+                self.reason(n, CAW * self.caw["weight"], dict(k="sus", who=n, why="caw", place=hit, band=caw["band"], t=(t0 + t1) / 2))
+
+    def _in_caw(self, t0: float, t1: float, place: str = "") -> bool:
+        """鳴き声の時間帯か（place を渡せば、方面も合うか）"""
+        c = self.caw
+        return bool(c) and t0 < c["t1"] and t1 > c["t0"] and (not place or place in c["places"])
 
     def _told_attacks(self, e: dict) -> list[dict]:
         """昼に聞いた言葉のうち、「A が B を襲うのを見た」という話"""
@@ -256,6 +278,10 @@ class Mind:
         if self.deduced:
             return
         self.deduced = True
+        if self.caw:                                          # 人の話から、鳴き声のころにその方面にいたと分かった人
+            for n in self.others():
+                if any(w != n and self.cred(w) > 0.6 and self._in_caw(a, b, p) for a, b, p, w in self.presence[n]):
+                    self.bump(n, CAW / 2 * self.caw["weight"])
         left = self.v.cfg.wolves - sum(r == "wolf" for r in self.v.exiled.values())
         for b in self.bodies.values():
             est = b["est"]
@@ -315,7 +341,7 @@ class Mind:
                 continue
             d, t = e["data"], self.v.minutes_at(e["tick"])
             c = dict(k="saw", who=d["who"], place=d["path"][0][1], t=t, doing=(d["doing"] or [""])[0])
-            near = any(abs(t - b["est"]) <= WINDOW for b in self.bodies.values())
+            near = any(abs(t - b["est"]) <= WINDOW for b in self.bodies.values()) or self._in_caw(t, t + 1, c["place"])
             rows.append((3 if d["who"] in missing else 2 if near else 1 if c["place"] not in ROADS else 0, e["tick"], c))
         out, seen = [], set()
         for rank, _, c in sorted(rows, key=lambda r: (-r[0], -r[1])):
@@ -332,7 +358,7 @@ class Mind:
         segs = [s for s in self.segments()[1:] if s[2] not in dropped]
         rows += [dict(k="at", place=p, t0=a, t1=b) for a, b, p in segs]
         est = [b["est"] for b in self.bodies.values()]
-        rows.sort(key=lambda c: (min((abs(c.get("t", c.get("t0")) - x) for x in est), default=0) > WINDOW, c["k"] != "did", -c.get("t", c.get("t0"))))
+        rows.sort(key=lambda c: (min((abs(c.get("t", c.get("t0")) - x) for x in est), default=0) > WINDOW and not self._in_caw(c.get("t", c.get("t0")), c.get("t", c.get("t1"))), c["k"] != "did", -c.get("t", c.get("t0"))))
         return sorted(rows[:limit], key=lambda c: c.get("t", c.get("t0")))
 
     def _facts(self) -> list[dict]:
@@ -399,8 +425,8 @@ class Mind:
                     c = hit and dict(k="trust", who=n, why="seen", t=hit[0], place=hit[1])
                     if c and self._fresh(c):
                         return self._speech([c])
-        if self.bodies and self.rng.random() < 0.7:       # 亡くなったころの話が抜けている人に聞く
-            est = max(b["est"] for b in self.bodies.values())
+        if (self.bodies or self.caw) and self.rng.random() < 0.7:       # 亡くなったころ（鳴き声のころ）の話が抜けている人に聞く
+            est = max((b["est"] for b in self.bodies.values()), default=(self.caw["t0"] + self.caw["t1"]) / 2 if self.caw else 0)
             gaps = [n for n in top if n not in self.asked and self.sus[n] > 0.15
                     and not any(a - 20 <= est <= b + 20 for a, b, _, w in self.presence[n] if w == n)]
             if gaps:
@@ -456,19 +482,21 @@ class WolfMind(Mind):
 
     def _reset(self) -> None:
         super()._reset()
-        self.cover: Optional[str] = None
+        self.covers: dict[tuple, str] = {}
         self.scapegoat: Optional[str] = None
 
     def open(self, meeting: "Meeting") -> None:
         super().open(meeting)
         self.windows = self._windows()
-        self.cover = self._make_cover()
+        self.covers = {w: self._make_cover(w) for w in self.windows}
 
     def _windows(self) -> list[tuple[float, float, str]]:
         """今日、襲っていた時間（近づいて、離れるまで。狼に変わるルールなら、狼の姿でいた時間）と、襲った場所"""
         if not self.v.cfg.beast_form:
             kills = [(self.v.minutes_at(e["tick"]), e["place"]) for e in self.m.today() if e["kind"] == "kill"]
-            return [(t - 20, t + 12, p) for t, p in kills]
+            # カラスが鳴いた方面に、本当にそのころいたなら、それも隠す
+            there = [(max(a, self.caw["t0"]), min(b, self.caw["t1"]), p) for a, b, p in self.segments() if self._in_caw(a, b, p)] if self.caw else []
+            return there + [(t - 20, t + 12, p) for t, p in kills]
         out, start = [], None
         place = ""
         for e in self.m.today():
@@ -486,18 +514,17 @@ class WolfMind(Mind):
     def _hidden(self, t: float) -> Optional[tuple[float, float, str]]:
         return next((w for w in self.windows if w[0] <= t <= w[1]), None)
 
-    def _make_cover(self) -> Optional[str]:
-        """襲撃のころにいたことにする場所：その前後に本当に寄った、襲った場所ではない所。なければ近所"""
-        if not self.windows:
-            return None
-        a, b, where = self.windows[-1]
-        near = sorted((min(abs(s[1] - a), abs(s[0] - b)), s[2]) for s in self.segments() if s[2] != where)
+    def _make_cover(self, w: tuple[float, float, str]) -> str:
+        """隠したい間にいたことにする場所：その前後に本当に寄った、別の所。なければ近所（カラスが鳴いた方面は避ける）"""
+        a, b, where = w
+        bad = {where} | (self.caw["places"] if self._in_caw(a, b) else set())
+        near = sorted((min(abs(s[1] - a), abs(s[0] - b)), s[2]) for s in self.segments() if s[2] not in bad)
         if near and near[0][0] <= 60:
             return near[0][1]
-        return next(p for p, _ in self.v.village.nearby_places(where) if p not in ROADS)
+        return next(p for p, _ in self.v.village.nearby_places(where) if p not in ROADS and p not in bad)
 
     def _cover_claim(self, w: tuple[float, float, str]) -> dict:
-        return dict(k="at", place=self.cover, t0=w[0], t1=w[1], lie=True)
+        return dict(k="at", place=self.covers[w], t0=w[0], t1=w[1], lie=True)
 
     def _path_claims(self, limit: int) -> list[dict]:
         rows = []
@@ -552,6 +579,8 @@ class WolfMind(Mind):
             c = dict(k="sus", who=by, why="accuser", lie=True)
             if self._fresh(c) and by not in self.v.mates:
                 return self._speech([dict(k="deny", lie=True), c])
+        if self.caw and self.caw["faked"] and any(self._in_caw(a, b, p) for a, b, p in self.windows) and self.rng.random() < 0.4 and self._fresh(dict(k="doubt")):
+            return self._speech([dict(k="doubt")])        # 自分がいた方面なので、鳴きまねだったことにしたい
         goat = self._goat()
         if goat and self.rng.random() < 0.6:
             self.scapegoat = goat
@@ -577,7 +606,7 @@ class WolfMind(Mind):
     def _where_at(self, t: float) -> list[dict]:
         w = self._hidden(t)
         if w:
-            return [dict(k="at", place=self.cover, t0=t, t1=t, lie=True), dict(k="alone", lie=True)]
+            return [dict(k="at", place=self.covers[w], t0=t, t1=t, lie=True), dict(k="alone", lie=True)]
         return super()._where_at(t)
 
     def defense(self) -> Speech:

@@ -36,10 +36,10 @@ class Config:
     max_days: int = 10                 # この日の寄り合いが終わっても決まらなければ「打ち切り」（勝者なし）
 
     # ── 支度（タスク） ──
-    chores: int = 6                    # 村人 1 人あたりの支度の数
+    chores: int = 7                    # 村人 1 人あたりの支度の数
     pick_seconds: float = 4.0          # 品を用意するのにかかる時間
     drop_seconds: float = 3.0          # 品を納めるのにかかる時間
-    inherit_chores: bool = True        # 欠けた村人の残りの支度を、次の朝に生きている村人へ分ける。False なら消える
+    inherit_chores: bool = True        # crows が False のとき：欠けた村人の残りの支度を、次の朝に生きている村人へ分ける。False なら消える
     ledger: bool = True                # 寄り合いで、前の寄り合いのあとに納められた品の数を読み上げる（人狼が納めた品は数に入らない）
 
     # ── 人狼（人の姿のまま襲う。襲うところを見た人には、誰がやったか分かる） ──
@@ -47,7 +47,7 @@ class Config:
     attack_range: float = 1.2
     feed_seconds: float = 0.4          # 襲ったあと動けない時間
     cooldown_seconds: float = 40.0     # 襲ってから、次に襲えるまで（同じ日に 2 人目を襲えるときだけ効く）
-    first_cooldown_seconds: float = 20.0   # 朝になってから、襲えるようになるまで
+    first_cooldown_seconds: float = 12.0   # 朝になってから、襲えるようになるまで
 
     # ── 人狼：狼に変わってから襲うルール（beast_form を true にしたときだけ使う） ──
     beast_form: bool = False           # 狼の姿に変わってからでないと襲えない
@@ -55,6 +55,12 @@ class Config:
     beast_seconds: float = 9.0         # 狼の姿でいられる時間
     beast_speed: float = 3.9           # 狼の姿のときの速さ
     beast_anonymous: bool = True       # 狼の姿を見ても誰だか分からない。False なら名前まで分かる
+
+    # ── 死んだあと ──
+    crows: bool = True                 # 死んだ人・追放された人はカラスになって村に残る。村人のカラスは、自分の残りの支度を続ける。False なら見ているだけ
+    crow_speed: float = 2.4            # 飛ぶ速さ。壁や木を越えてまっすぐ飛べるぶん、歩くより遅い（支度の進み方を、生きているときとほぼ同じにする）
+    crow_caw: bool = True              # 最初に死んだ村人のカラスは、1 日 1 回鳴ける。鳴いた方面と時間帯が、日没の寄り合いで読み上げられる
+    crow_mimic: bool = True            # 追放された人狼は、1 試合に 1 回だけ鳴きまねができる。その日は、本物の代わりに鳴きまねが読み上げられる
 
     # ── 手がかり ──
     pawprints: bool = True             # 襲ったあとしばらく、雪の上に狼の足跡が残る（beast_form なら、狼の姿で歩いたとき）

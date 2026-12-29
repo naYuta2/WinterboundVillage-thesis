@@ -3,7 +3,7 @@ import { connect } from './net.js';
 import { World } from './world.js';
 import { Scene } from './scene.js';
 import { play, sound } from './sound.js';
-import { $, el, btn, pressed, portrait, wolfPicture, itemIcon, banner, toast, cover, uncover, sheet, clockText, ballotBox, ROLE } from './ui.js';
+import { $, el, btn, pressed, portrait, wolfPicture, crowPicture, itemIcon, banner, toast, cover, uncover, sheet, clockText, ballotBox, ROLE } from './ui.js';
 import { renderLobby } from './lobby.js';
 import { openMeeting, renderMeeting, setTimer, setDraft } from './meeting.js';
 import { renderOver } from './over.js';
@@ -41,7 +41,7 @@ const on = {
   },
   error(m) { toast(m.text, true, 5000); },
   game(m) {
-    app.game = m; app.seat = m.seat; app.over = null; app.meeting = null; app.dead = false; app.snap = null; seenEvidence = 0; dawn = null; app.replay = null; app.warned = 0;
+    app.game = m; app.seat = m.seat; app.over = null; app.meeting = null; app.dead = app.crow = app.auto = false; app.snap = null; seenEvidence = 0; dawn = null; app.replay = null; app.warned = 0;
     scene.reset(); scene.cfg = m.config; scene.sight = m.sight || 5; scene.mates = m.mates || []; scene.roles = m.roles || {}; scene.zoom = 1;
     for (const id of ['chores', 'notes', 'feed', 'roster', 'speed', 'player', 'acts']) $(id).replaceChildren();
     $('mini').hidden = !!m.watch; $('btn-pause').textContent = '一時停止'; app.paused = false;
@@ -58,11 +58,14 @@ const on = {
   snap(s) {
     if (app.screen !== 'play') show('play');
     if (!app.snap || app.snap.day !== s.day) newDay(s.day);
-    app.snap = s; scene.snap(s, app.seat); app.clock(s.day, s.min, s.left); $('place').textContent = s.place;
+    app.snap = s; scene.snap(s, app.seat); app.clock(s.day, s.min, s.left);
+    $('place').textContent = s.me.crow ? `${s.place}・${areaOf(s.place)}` : s.place;
+    if (!!s.me.crow !== app.crow) becomeCrow(s);
+    if (app.crow && !!s.me.auto !== app.auto) { app.auto = !!s.me.auto; if (app.auto && app.game.role !== 'wolf') toast('手が止まっているので、支度を自動で進めます。動かせば、すぐ自分で操作できます', false, 5000); }
     if (s.me.ev > seenEvidence && app.game.role !== 'wolf' && performance.now() - sawKill > 1000) { toast(`${s.b.length ? '亡骸を見つけた' : '狼を見た'}。${later()}`, true, 5200); }
     seenEvidence = s.me.ev;
     scene.bells = app.game.config.day_bell && s.me.ev > 0 && app.game.role !== 'wolf';
-    if (s.left <= 20 && app.warned !== s.day) { app.warned = s.day; toast('もうすぐ日が沈む。沈めば寄り合いになる'); }
+    if (s.left <= 20 && app.warned !== s.day) { app.warned = s.day; toast(s.near.caw ? 'もうすぐ日が沈む。鳴けるのは、日が沈むまで' : 'もうすぐ日が沈む。沈めば寄り合いになる'); }
     updateActions(s); marks();
   },
   frame(f) {
@@ -87,9 +90,16 @@ const on = {
   kill(m) {
     play('kill'); scene.flash = m.you || m.mine ? 1 : .6; scene.slash(m.x, m.y);
     if (m.you) {
-      app.dead = true; keys.clear();
-      cover(el('div', { class: 'card' }, wolfPicture(), el('h2', {}, m.by ? `${m.by}に襲われた` : '襲われた'), el('p', {}, 'あなたの冬は、ここで終わった。このあとは、全員の正体を知ったうえで見届ける。'), btn('見届ける', uncover, 'main'))).className = 'cover red';
+      app.dead = !m.crow; keys.clear();
+      cover(el('div', { class: 'card' }, m.crow ? crowPicture() : wolfPicture(), el('h2', {}, m.by ? `${m.by}に襲われた` : '襲われた'),
+        el('p', {}, m.crow ? 'あなたの冬は、ここで終わった。このあとは、カラスになって村に残る。生きている人からは見えず、話もできないが、残った支度は続けられる。' : 'あなたの冬は、ここで終わった。このあとは、全員の正体を知ったうえで見届ける。'),
+        m.caller && el('p', { class: 'key' }, 'あなたは、最初に死んだ村人。1 日に 1 回だけ、鳴いて知らせることができる。'),
+        btn(m.crow ? '飛び立つ' : '見届ける', uncover, 'main'))).className = 'cover red';
     } else if (app.screen === 'watch') feed(`${m.victim}が襲われた`, true); else { sawKill = performance.now(); toast(m.mine ? `${m.victim}を襲った` : m.by ? `${m.by}が${m.victim}を襲った！${app.game.role === 'wolf' ? '' : ` ${later()}`}` : `${m.victim}が狼に襲われた`, true, 5000); }
+  },
+  caw(m) {
+    if (app.screen === 'watch') { feed(`${m.who}のカラスが${m.place}で鳴いた${m.mimic ? '（鳴きまね）' : ''}`, true); play('caw'); return; }
+    play('caw'); scene.float(scene.me.x, scene.me.y, 'カァ', '#ffe08a'); toast(`${m.area}のほうで鳴いた。日が沈んだら、「${m.band}」のこととして伝わる${m.mimic ? '（ほんものの代わりに）' : ''}`, true, 6000);
   },
   dawn(m) { dawn = m; },
   meeting_open(m) { if (m.reason === 'bell') { play('bell'); scene.ring = 1; } else play('dusk'); uncover(); },
@@ -100,7 +110,8 @@ const on = {
     if (app.screen !== 'meeting') show('meeting');
     app.closed = m.no;
     const c = cover(el('div', { class: 'card' }, m.exiled ? portrait(m.exiled) : null, el('h2', { class: m.role === 'wolf' ? 'wolfish' : '' }, m.exiled ? (m.you ? 'あなたは追放された' : `${m.exiled}は村を追われた`) : '誰も追放されなかった'),
-      m.exiled && el('p', {}, m.role ? `${m.exiled}は、${ROLE[m.role]}だった。` : '人狼だったのかどうかは、分からない。'), ballotBox(m.ballots.at(-1)), btn(m.over ? '結果を見る' : '次の朝へ', () => app.send({ t: 'skip' }), 'main')));
+      m.exiled && el('p', {}, m.role ? `${m.exiled}は、${ROLE[m.role]}だった。` : '人狼だったのかどうかは、分からない。'),
+      m.you && m.crow && !m.over && el('p', { class: 'key' }, app.game.role === 'wolf' ? `次の朝から、カラスになって村に残る。${m.mimic ? '1 試合に 1 回だけ、鳴きまねができる。' : ''}` : '次の朝から、カラスになって村に残り、残った支度を続ける。'), ballotBox(m.ballots.at(-1)), btn(m.over ? '結果を見る' : '次の朝へ', () => app.send({ t: 'skip' }), 'main')));
     c.className = 'cover'; play(m.role === 'wolf' ? 'win' : 'vote');
   },
   paused(m) { app.paused = m.on; $('btn-pause').textContent = m.on ? '再開する' : '一時停止'; if (m.on) { const c = cover(el('div', { class: 'card' }, el('h2', {}, '一時停止'), btn('再開する', () => { uncover(); app.send({ t: 'pause', on: false }); }, 'main'))); c.querySelector('button').focus(); } },
@@ -117,6 +128,13 @@ function newDay(day) {
   if (day > 1) banner(`${day}日目の朝`, got, got ? 4200 : 2600);
   app.meeting = null;
 }
+// 死んだあと、カラスとして動きはじめる
+function becomeCrow(s) {
+  app.crow = !!s.me.crow; if (!app.crow) return;
+  scene.sight = app.game.config.sight_villager; scene.bells = null; $('saybar').hidden = true;
+  actions(); renderChores(); marks();
+}
+const areaOf = place => Object.keys(app.world.areas).find(a => app.world.areas[a].includes(place)) || '';
 const uncoverClosing = () => { if (app.closed) { app.closed = 0; uncover(); } };
 
 // ── 村の画面 ──
@@ -126,6 +144,7 @@ app.clock = (day, min, left) => {
 };
 function renderChores() {
   const w = app.game.role === 'wolf', K = app.info.chores, S = app.world.spots;
+  if (app.crow && w) { $('chores').replaceChildren(el('h2', {}, 'カラス'), el('p', { class: 'quiet' }, '追放された人狼は、支度をしない。鳴きまねで、村を惑わせることができる。')); return; }
   $('chores').replaceChildren(el('h2', {}, el('span', {}, w ? '支度（ふり）' : '支度'), app.progress && el('span', {}, `村全体 ${app.progress[0]}／${app.progress[1]}`)),
     app.progress && el('div', { class: 'bar', title: '前の寄り合いで知らされた、村全体の進み' }, el('i', { style: `width:${app.progress[0] / app.progress[1] * 100}%` })),
     ...[...app.chores].sort((a, b) => ORDER[a.stage] - ORDER[b.stage]).map(c => { const k = K[c.item], a = S[k.src], b = S[k.dst];
@@ -135,14 +154,20 @@ function renderChores() {
 const ORDER = { carrying: 0, todo: 1, done: 2 };
 function marks() {
   const K = app.info.chores, carry = app.chores.find(c => c.stage === 'carrying');
-  scene.targets = carry ? [{ spot: K[carry.item].dst, item: carry.item }] : app.chores.filter(c => c.stage === 'todo').map(c => ({ spot: K[c.item].src, item: c.item }));
+  scene.targets = app.crow && app.game.role === 'wolf' ? [] : carry ? [{ spot: K[carry.item].dst, item: carry.item }] : app.chores.filter(c => c.stage === 'todo').map(c => ({ spot: K[c.item].src, item: c.item }));
 }
 const A = {};
 function actions() {
   const box = $('acts'); box.replaceChildren();
   for (const k of Object.keys(A)) delete A[k];
   if (app.dead || !app.seat || app.screen === 'watch') return;
+  const c = app.game.config;
   const add = (id, key, label, run, cls = '') => { const t = el('span', {}, label), f = el('i', { class: 'fill' }); A[id] = { b: btn([f, t, el('kbd', {}, key)], run, 'act ' + cls, { disabled: true }), t, f }; box.append(A[id].b); };
+  if (app.crow) {
+    if (app.game.role !== 'wolf') add('work', 'E', '作業', () => act('work'));
+    if (app.snap?.me.voice) add('caw', 'Space', '鳴く', () => act('caw'), 'red');
+    return;
+  }
   if (app.game.role === 'wolf') { add('attack', 'Space', '襲う', () => act('attack'), 'red'); if (app.game.config.beast_form) add('change', 'F', '狼になる', () => act('change'), 'red'); }
   add('work', 'E', '作業', () => act('work')); if (app.game.config.day_bell) add('ring', 'R', '鐘', () => act('ring'), 'red');
   if (app.game.config.field_talk) { add('talk', 'T', '話す', talk); A.talk.b.disabled = false; }
@@ -154,6 +179,11 @@ function updateActions(s) {
   A.work?.b.classList.toggle('busy', !!w);
   setAct('ring', !!n.ring && !w, w?.[0] === 'ring' ? '鳴らしている' : n.ring === false ? '鳴らす理由がない' : '鐘を鳴らす', w?.[0] === 'ring' ? w[1] : 0);
   if (A.ring) A.ring.b.hidden = n.ring === undefined && !(w?.[0] === 'ring');
+  if (app.crow) {
+    const mimic = m.voice === 'mimic';
+    if (A.caw) setAct('caw', !!n.caw, n.caw ? `${areaOf(s.place)}のほうで${mimic ? '鳴きまねをする' : '鳴く'}` : mimic ? (m.spent ? '鳴きまねは、もう使った' : '鳴きまね') : '今日はもう鳴いた');
+    return;
+  }
   if (app.game.role === 'wolf') {
     const c = app.game.config;
     if (m.full && m.form === 'human') { setAct('attack', false, '今日はもう襲えない'); setAct('change', false, '今日はもう変われない'); return; }
@@ -167,7 +197,7 @@ function updateActions(s) {
 }
 const later = () => app.game.config.day_bell ? '鐘を鳴らせば全員が集まる' : '日が沈んだら、寄り合いで話せる';      // 亡骸や襲撃を見た人へ
 function act(a) { if (app.screen !== 'play' || app.dead) return; if (a === 'change') play('change'); app.send({ t: 'act', act: a }); }
-function talk() { if (app.screen !== 'play' || !app.game.config.field_talk || app.dead) return; keys.clear(); $('saybar').hidden = false; $('say').focus(); }
+function talk() { if (app.screen !== 'play' || !app.game.config.field_talk || app.dead || app.crow) return; keys.clear(); $('saybar').hidden = false; $('say').focus(); }
 $('saybar').addEventListener('submit', e => { e.preventDefault(); const v = $('say').value.trim(); if (v) app.send({ t: 'say', text: v }); $('say').value = ''; $('saybar').hidden = true; $('say').blur(); });
 $('say').addEventListener('keydown', e => { if (e.key === 'Escape') { $('saybar').hidden = true; e.target.blur(); } });
 
@@ -211,9 +241,20 @@ function paintMap(cv, width, big) {
     const size = Math.max(11, width / 52) * d; c.font = `700 ${size}px ${getComputedStyle(document.body).fontFamily}`;
     for (const [ch, [x, y, n]] of Object.entries(seen)) { c.lineWidth = size * .3; c.strokeStyle = 'rgba(16,18,44,.85)'; c.strokeText(w.places[ch], x / n * k, y / n * k); c.fillStyle = '#fff'; c.fillText(w.places[ch], x / n * k, y / n * k); }
     if (app.game?.config?.day_bell) for (const b of w.bells) mark(b.x, b.y, 6, '#e5533d');
+    if (app.game?.config?.crows && app.game.config.crow_caw) drawAreas(c, w, k, size);
   } else if (scene.bells) for (const b of w.bells) mark(b.x, b.y, 4, '#e5533d');
   for (const t of scene.targets) { const s = w.spots[t.spot]; mark(s.x, s.y, big ? 6 : 3.6, '#ffcf5a'); }
   if (scene.me) mark(scene.me.x, scene.me.y, big ? 7 : 4.4, '#7fe0ff');
+}
+// 方面の分かれ目（鳴き声は、方面だけが伝わる）
+function drawAreas(c, w, k, size) {
+  const at = (x, y) => x < 0 || y < 0 || x >= w.w || y >= w.h ? '' : areaOf(w.places[w.codes[y][x]]);
+  c.save(); c.setLineDash([size * .5, size * .4]); c.strokeStyle = 'rgba(28,30,80,.75)'; c.lineWidth = Math.max(1.5, size * .16); c.beginPath();
+  for (let y = 0; y < w.h; y++) for (let x = 0; x < w.w; x++) { const a = at(x, y); if (x + 1 < w.w && at(x + 1, y) !== a) { c.moveTo((x + 1) * k, y * k); c.lineTo((x + 1) * k, (y + 1) * k); } if (y + 1 < w.h && at(x, y + 1) !== a) { c.moveTo(x * k, (y + 1) * k); c.lineTo((x + 1) * k, (y + 1) * k); } }
+  c.stroke(); c.setLineDash([]);
+  c.font = `700 ${size * 1.7}px ${getComputedStyle(document.body).fontFamily}`;
+  for (const [a, x, y] of [['北西', .05, .1], ['北東', .95, .1], ['南西', .05, .95], ['南東', .95, .95]]) if (w.areas[a]) { c.lineWidth = size * .4; c.strokeStyle = 'rgba(16,18,44,.8)'; c.strokeText(a, x * w.w * k, y * w.h * k); c.fillStyle = '#ffd76e'; c.fillText(a, x * w.w * k, y * w.h * k); }
+  c.restore();
 }
 function toggleMap() { const m = $('bigmap'); m.hidden = !m.hidden; if (!m.hidden) m.querySelector('button').focus(); }
 
@@ -227,7 +268,7 @@ addEventListener('keydown', e => {
   if (e.repeat || !['play', 'watch'].includes(app.screen)) return;
   if (e.code === 'KeyM') return toggleMap();
   if (!$('cover').hidden) return;
-  const k = { KeyE: () => act('work'), KeyR: () => app.game.config.day_bell && act('ring'), KeyF: () => app.game.config.beast_form && act('change'), Space: () => act('attack'), KeyT: talk }[e.code];
+  const k = { KeyE: () => act('work'), KeyR: () => app.game.config.day_bell && act('ring'), KeyF: () => app.game.config.beast_form && act('change'), Space: () => act(app.crow ? 'caw' : 'attack'), KeyT: talk }[e.code];
   if (k && app.screen === 'play') { e.preventDefault(); k(); }
 });
 addEventListener('keyup', e => keys.delete(e.code));

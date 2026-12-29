@@ -201,6 +201,19 @@ export function drawBody(c, x, y, name) {
   c.restore();
 }
 
+// カラス。影は地面、体は少し上。生きている人には見えない
+export function drawCrow(c, x, y, o) {
+  const { angle = 0, moving, t = 0, item, seed = 0 } = o, f = Math.cos(angle) < 0 ? -1 : 1;
+  const flap = moving ? Math.sin(t * 15 + seed) : Math.sin(t * 3 + seed) * .25 + .35, lift = .5 + Math.sin(t * 2.4 + seed) * .03;
+  c.save(); c.translate(x, y); dot(c, 0, .16, .2, 'rgba(30,24,60,.3)', .06); c.translate(0, -lift + .16); c.scale(f, 1);
+  if (item) { drawItem(c, item, .02, .3, .4); line(c, [[-.02, .1], [.0, .2]], '#3a3550', .025); line(c, [[.05, .1], [.04, .2]], '#3a3550', .025); }
+  poly(c, [[-.2, .02], [-.46, -.03], [-.5, .06], [-.42, .1], [-.2, .1]], '#191829');
+  c.beginPath(); c.ellipse(0, .02, .25, .125, -.12, 0, TAU); c.fillStyle = '#24233a'; c.fill();
+  dot(c, .22, -.1, .105, '#24233a'); poly(c, [[.29, -.15], [.46, -.08], [.29, -.045]], '#c89b45'); dot(c, .245, -.12, .022, '#ffd76e'); dot(c, .25, -.12, .01, '#14121f');
+  for (const [k, col] of [[-.05, '#191829'], [.03, '#302f4d']]) { c.beginPath(); c.moveTo(.1 + k, -.04); c.quadraticCurveTo(-.02 + k, -.12 - flap * .34, -.3 + k, -.06 - flap * .4); c.quadraticCurveTo(-.2 + k, .02 - flap * .08, -.12 + k, .06); c.closePath(); c.fillStyle = col; c.fill(); }
+  c.restore();
+}
+
 export function drawWolf(c, x, y, o) {
   const { angle = 0, moving, t = 0, shake = 0 } = o;
   const f = Math.cos(angle) < 0 ? -1 : 1, run = moving ? Math.sin(t * 17) : 0;

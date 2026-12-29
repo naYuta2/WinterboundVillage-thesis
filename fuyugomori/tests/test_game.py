@@ -245,8 +245,8 @@ def test_beast_is_anonymous_but_changing_is_not(make_game):
     assert "アキラ" not in g2.memories["イツキ"].text(beast[0])
 
 
-def test_chores_of_the_dead_are_inherited(make_game):
-    g = make_game(day_seconds=20)
+def test_chores_of_the_dead_are_inherited_without_crows(make_game):
+    g = make_game(day_seconds=20, crows=False)
     total = g.progress()[1]
     run(g, 20 * 20)
     g.close_meeting("イツキ")

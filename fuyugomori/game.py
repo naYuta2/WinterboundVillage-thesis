@@ -24,6 +24,11 @@ ROLE_JA = {VILLAGER: "村人", WOLF: "人狼"}
 NAMES = ("アキラ", "イツキ", "カエデ", "シオン", "ツバサ", "ナギサ", "ヒナタ", "マコト", "ミナト", "ユズル", "リツカ", "ワカナ")
 
 DAWN_MIN, DUSK_MIN = 8 * 60, 16 * 60
+BANDS = (("朝のうち", 8 * 60, 10 * 60 + 40), ("昼ごろ", 10 * 60 + 40, 13 * 60 + 20), ("夕方", 13 * 60 + 20, 16 * 60))      # カラスが鳴いた時間帯
+
+
+def band_of(minutes: float) -> str:
+    return next((n for n, _, end in BANDS if minutes < end), BANDS[-1][0])
 
 
 @dataclass(frozen=True)
@@ -78,7 +83,7 @@ class Command:
     """1 tick ぶんの操作。mx・my は動く向き（長さ 1 まで）"""
     mx: float = 0.0
     my: float = 0.0
-    act: str = ""             # work（作業）・ring（鐘。day_bell のときだけ）・attack（襲う）・change（狼になる／人に戻る。beast_form のときだけ）
+    act: str = ""             # work（作業）・ring（鐘。day_bell のときだけ）・attack（襲う）・change（狼になる／人に戻る。beast_form のときだけ）・caw（カラスが鳴く）
     target: str = ""          # work なら支度の id（省略すると、その場でできるもの）
     say: str = ""             # 立ち話
     nudge: bool = False       # 止まる位置の端数を詰めるだけの動き（向きも足跡も変えない。人間の操作だけが使う）
@@ -94,6 +99,8 @@ class Player:
     angle: float = math.pi / 2
     alive: bool = True
     fate: str = ""                         # killed / exiled
+    crow: bool = False                     # 死んだあと、カラスになって村にいる（alive は False のまま）
+    mimicked: bool = False                 # 鳴きまねを、もう使った（追放された人狼）
     chores: list[Chore] = field(default_factory=list)
     carry: Optional[Chore] = None
     work: Optional[Work] = None
@@ -129,6 +136,7 @@ class Seen:
     beasts: list[str] = field(default_factory=list)     # 名前（見た人に教えてよいかは view が決める）
     bodies: list[str] = field(default_factory=list)
     paws: list["Print"] = field(default_factory=list)
+    crows: list[str] = field(default_factory=list)      # ほかのカラス（カラスどうしにだけ見える）
 
 
 @dataclass
@@ -182,6 +190,8 @@ class Game:
         self.events: list[dict] = []           # 起きたことの正解（取り出す側が空にする）
         self.deliveries: list[dict] = []       # 本物の納品（tick, who, item）
         self.known_dead: list[str] = []        # 寄り合いの点呼で全員に知れた死者
+        self.caller = ""                       # 鳴く役：最初に死んだ村人
+        self.caws: dict[bool, dict] = {}       # 今日の鳴き声（鳴きまねか → 誰が・どこで・いつ）
         self.exiled: dict[str, str] = {}       # 追放された人 → 役職
         self.meeting_no = 0
         self.call: Optional[dict] = None       # 今の寄り合いが開かれたわけ
@@ -243,6 +253,13 @@ class Game:
     def wolves(self, alive: bool = False) -> list[Player]:
         return [p for p in self.players.values() if p.is_wolf and (p.alive or not alive)]
 
+    def crows(self) -> list[str]:
+        return [n for n, p in self.players.items() if p.crow]
+
+    def active(self) -> list[str]:
+        """支度の時間に動ける人（生きている人と、カラス）"""
+        return [n for n, p in self.players.items() if p.alive or p.crow]
+
     def mates(self, name: str) -> list[str]:
         return [p.name for p in self.wolves() if p.name != name] if self.players[name].is_wolf else []
 
@@ -296,6 +313,7 @@ class Game:
         self.bodies.clear()
         self.prints.clear()
         self._ledger_from = self.tick
+        self.caws = {}
         seats = list(self.village.seats)
         self.rng.shuffle(seats)
         for p, (x, y) in zip(self.players.values(), seats):
@@ -308,10 +326,14 @@ class Game:
             self._be_human(p)
             p.cooldown = round(self.cfg.first_cooldown_seconds * TPS) if p.is_wolf else 0
             p.trail = p.kills_today = 0
-        handed = self._hand_over() if self.cfg.inherit_chores else {}
+        for n in self.crows():                                # カラスは、集会所の屋根から飛び立つ
+            p = self.players[n]
+            x, y = self.village.center("集会所") if "集会所" in self.village.places else seats[0]
+            p.x, p.y, p.angle, p.work, p.seen = x - 3 + p.index % 7, y - 1.5, math.pi / 2, None, Seen()
+        handed = self._hand_over() if self.cfg.inherit_chores and not self.cfg.crows else {}
         self.emit("dawn", alive=self.alive(), handed=handed)
         self._look()
-        for n in self.alive():
+        for n in self.active():
             self.memories[n].on_dawn(handed)
 
     def _hand_over(self) -> dict[str, list[str]]:
@@ -342,11 +364,15 @@ class Game:
                 self._act(p, commands.get(n) or Command())
             if self.phase != "day":
                 return
+        for n in self.crows():
+            self._fly(self.players[n], commands.get(n) or Command())
+            if self.phase != "day":
+                return
         life = {True: round(self.cfg.pawprint_seconds * TPS), False: round(self.cfg.footprint_seconds * TPS)}
         if self.tick % TPS == 0:
             self.prints = [q for q in self.prints if self.tick - q.tick < life[q.beast]]
         self._look()
-        for n in self.alive():
+        for n in self.active():
             self.memories[n].update()
         if self.tick - self.day_start >= self.cfg.day_ticks:
             self._open_meeting(reason="dusk")
@@ -413,6 +439,52 @@ class Game:
             if p.work.done >= p.work.need:
                 self._finish_work(p)
 
+    # ── カラス ──
+    def _become_crow(self, p: Player) -> None:
+        if not p.is_wolf and not self.caller:
+            self.caller = p.name
+        p.crow = self.cfg.crows
+        self._be_human(p)
+
+    def _fly(self, p: Player, c: Command) -> None:
+        """壁も木も越えて飛ぶ。生きている人には見えない"""
+        d = math.hypot(c.mx, c.my) if math.isfinite(c.mx) and math.isfinite(c.my) else 0.0
+        p.moving = False
+        if d > 0.05:
+            p.work = None
+            v = self.cfg.crow_speed * DT * min(1.0, d)
+            if not c.nudge:
+                p.angle = math.atan2(c.my, c.mx)
+            p.moving = not c.nudge
+            p.x = min(max(p.x + c.mx / d * v, 0.5), self.village.w - 0.5)
+            p.y = min(max(p.y + c.my / d * v, 0.5), self.village.h - 0.5)
+        if c.act == "work":
+            self._start_work(p, c.target)
+        elif c.act == "caw":
+            self._caw(p)
+        if p.work:
+            p.work.done += 1
+            if p.work.done >= p.work.need:
+                self._finish_work(p)
+
+    def can_caw(self, p: Player) -> bool:
+        """今日、鳴けるか（鳴く役は 1 日 1 回、追放された人狼は 1 試合に 1 回）"""
+        if not (p.crow and self.cfg.crow_caw):
+            return False
+        if p.is_wolf:
+            return self.cfg.crow_mimic and not p.mimicked and True not in self.caws
+        return p.name == self.caller and False not in self.caws
+
+    def _caw(self, p: Player) -> None:
+        if not self.can_caw(p):
+            return
+        place = self.place(p)
+        p.mimicked = p.is_wolf
+        rec = {"who": p.name, "mimic": p.is_wolf, "area": self.village.area(place), "band": band_of(self.minutes()), "place": place}
+        self.caws[p.is_wolf] = rec
+        self.emit("caw", **rec, **self._xy(p))
+        self.memories[p.name].on_caw(rec)
+
     def paw(self, q: Print) -> bool:
         """狼の足跡だと、見て分かるか"""
         return q.beast and self.tick >= q.shows
@@ -444,7 +516,7 @@ class Game:
     # ── 支度 ──
     def doable(self, p: Player, target: str = "") -> Optional[tuple[str, Chore, Spot]]:
         """今いる所でできる支度（pick か drop）"""
-        if not p.human:
+        if not p.human or (p.crow and p.is_wolf):
             return None
         if p.carry:
             s = self.village.stations[p.carry.kind.dst]
@@ -481,8 +553,8 @@ class Game:
         else:
             c.stage, p.carry = "done", None
             if not c.fake:
-                self.deliveries.append({"tick": self.tick, "who": p.name, "item": c.kind.item})
-        self.emit(w.kind, who=p.name, item=c.kind.item, place=w.spot.place, fake=c.fake)
+                self.deliveries.append({"tick": self.tick, "who": p.name, "item": c.kind.item, "crow": p.crow})
+        self.emit(w.kind, who=p.name, item=c.kind.item, place=w.spot.place, fake=c.fake, **({"crow": True} if p.crow else {}))
         self.memories[p.name].on_chore(w.kind, c)
         if p.is_wolf and all(x.stage == "done" for x in p.chores):
             for x in p.chores:                           # ふりをする支度が尽きないように、また最初から
@@ -493,12 +565,16 @@ class Game:
         return len(self.deliveries), self.total_chores
 
     def ledger_counts(self) -> dict[str, int]:
-        """前の寄り合いのあと（＝今日）に納められた品の数。誰が納めたかは載らない"""
+        """前の寄り合いのあと（＝今日）に、生きている人が納めた品の数。誰が納めたかは載らない"""
         out: dict[str, int] = {}
         for d in self.deliveries:
-            if d["tick"] > self._ledger_from:
+            if d["tick"] > self._ledger_from and not d["crow"]:
                 out[d["item"]] = out.get(d["item"], 0) + 1
         return out
+
+    def crow_goods(self) -> int:
+        """今日、カラスが納めた品の数。混ぜると人狼の嘘を数で確かめられなくなるので、分けて数だけ読み上げる"""
+        return sum(d["tick"] > self._ledger_from and d["crow"] for d in self.deliveries)
 
     # ── 人狼 ──
     def _change(self, p: Player) -> None:
@@ -552,14 +628,18 @@ class Game:
         rec = {"killer": p.name, "victim": victim, "place": body.place, "witnesses": saw_kill}
         self.kills.append({"tick": self.tick, "day": self.day, **rec, **self._xy(q)})
         self.emit("kill", **rec, **self._xy(q))
-        if not self.cfg.inherit_chores:
+        if not self.cfg.inherit_chores and not self.cfg.crows:
             self.total_chores -= sum(c.stage != "done" for c in q.chores)
         self.memories[p.name].on_kill(victim)
         if not self.cfg.beast_form:                      # 人の姿のまま襲うので、見た人には誰がやったか分かる
             for w in saw_kill:
                 self._note(self.players[w], "attack", victim)
                 self.memories[w].on_attack(p.name, victim, body.place)
-        self.memories[victim].on_dead()
+            for w in self.crows():                       # 空から見ていたカラス
+                if p.name in self.players[w].seen.people:
+                    self.memories[w].on_attack(p.name, victim, body.place)
+        self.memories[victim].on_dead("" if self.cfg.beast_form and self.cfg.beast_anonymous else p.name)
+        self._become_crow(q)
         self._check_win()
 
     # ── 鐘 ──
@@ -575,7 +655,7 @@ class Game:
 
     # ── 目 ──
     def sight(self, p: Player) -> float:
-        return self.cfg.sight_wolf if p.is_wolf else self.cfg.sight_villager
+        return self.cfg.sight_wolf if p.is_wolf and not p.crow else self.cfg.sight_villager
 
     def _look(self) -> None:
         v, r = self.village, self.cfg.body_radius
@@ -600,6 +680,12 @@ class Game:
             for n in seen.people:
                 if self.players[n].form != "human":
                     self._note(p, "change", n)
+        for n in self.crows():                                # カラスは上から見るので、壁や木にさえぎられない
+            p = self.players[n]
+            near = lambda q, s=self.cfg.sight_villager + r: math.hypot(q.x - p.x, q.y - p.y) <= s     # noqa: E731,B023
+            p.seen = Seen(people=[q.name for q in alive if q.form != "beast" and near(q)], beasts=[q.name for q in alive if q.form == "beast" and near(q)],
+                          bodies=[b.victim for b in self.bodies if near(b)], paws=[q for q in paws if near(q)],
+                          crows=[m for m in self.crows() if m != n and near(self.players[m])])
 
     @staticmethod
     def _note(p: Player, kind: str, what: str) -> None:
@@ -621,7 +707,7 @@ class Game:
 
     # ── 寄り合い ──
     def _open_meeting(self, reason: str, caller: str = "", bell: Optional[Spot] = None) -> None:
-        for n in self.alive():
+        for n in self.active():
             p = self.players[n]
             p.work = None
             if p.form != "human":                        # 鐘の音で人の姿に戻る（誰にも見られない）
@@ -631,16 +717,19 @@ class Game:
         missing = [n for n, p in self.players.items() if not p.alive and n not in self.known_dead and n not in self.exiled]
         self.known_dead += missing
         done, total = self.progress()
+        said = self.caws.get(True) or self.caws.get(False)    # 鳴きまねがあった日は、そちらが本物の代わりになる
         self.call = {
             "no": self.meeting_no, "day": self.day, "clock": self.clock(), "tick": self.tick, "reason": reason,
             "caller": caller, "bell": bell.place if bell else "", "missing": missing,
-            "ledger": self.ledger_counts() if self.cfg.ledger else None, "done": done, "total": total,
+            "ledger": self.ledger_counts() if self.cfg.ledger else None, "crow_goods": self.crow_goods() if self.cfg.crows else None, "done": done, "total": total,
+            "caw": {k: said[k] for k in ("area", "band")} if said else {} if self.cfg.crows and self.cfg.crow_caw else None,
             "bodies": [{"victim": b.victim, "place": b.place} for b in self.bodies] if self.cfg.announce_body_place else [],
         }
         self.emit("meeting_open", **{k: v for k, v in self.call.items() if k not in ("day", "clock", "tick")},
                   body_seen_by={b.victim: [n for n in self.alive() if any(
-                      e["kind"] == "body" and e["what"] == b.victim for e in self.players[n].evidence)] for b in self.bodies})
-        for n in self.alive():
+                      e["kind"] == "body" and e["what"] == b.victim for e in self.players[n].evidence)] for b in self.bodies},
+                  **({"caw_by": said["who"], "caw_mimic": said["mimic"]} if said else {}))
+        for n in self.active():
             self.memories[n].on_meeting(self.call)
 
     def close_meeting(self, exiled: Optional[str]) -> None:
@@ -653,12 +742,14 @@ class Game:
             if p.carry:
                 p.carry.stage, p.carry = "todo", None
             self.exiled[exiled] = p.role
-            if not self.cfg.inherit_chores and not p.is_wolf:
+            if not self.cfg.inherit_chores and not self.cfg.crows and not p.is_wolf:
                 self.total_chores -= sum(c.stage != "done" for c in p.chores)
         self.emit("exile", who=exiled or "", role=self.players[exiled].role if exiled else "")
         for n in self.players:
-            if self.players[n].alive or n == exiled:
+            if self.players[n].alive or self.players[n].crow or n == exiled:
                 self.memories[n].on_exile(exiled)
+        if exiled:
+            self._become_crow(self.players[exiled])
         if self._check_win():
             return
         if self.day >= self.cfg.max_days:

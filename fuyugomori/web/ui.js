@@ -1,5 +1,5 @@
 // 画面の部品と、全体で使う小さな道具
-import { drawItem, drawVillager, drawWolf } from './art.js';
+import { drawCrow, drawItem, drawVillager, drawWolf } from './art.js';
 
 export const $ = id => document.getElementById(id);
 export function el(tag, attrs = {}, ...kids) {
@@ -24,6 +24,7 @@ function picture(key, w, h, scale, draw) {
 }
 export const portrait = (name, alt = '') => el('img', { alt, src: picture('p' + name, 124, 136, 116, g => drawVillager(g, .535, .87, { name, seed: 0 })) });
 export const wolfPicture = () => el('img', { alt: '', src: picture('wolf', 264, 200, 150, g => drawWolf(g, .87, 1.05, { angle: 0 })) });
+export const crowPicture = () => el('img', { alt: '', src: picture('crow', 220, 170, 170, g => drawCrow(g, .66, .82, { angle: 0, moving: true, t: .1 })) });
 export const itemIcon = item => el('img', { alt: '', src: picture('i' + item, 64, 64, 64, g => drawItem(g, item, .5, .5, 1)) });
 
 export const ROLE = { villager: '村人', wolf: '人狼' };

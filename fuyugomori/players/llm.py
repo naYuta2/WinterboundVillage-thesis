@@ -29,10 +29,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..config import TPS
-from ..game import CHORES, Chore, Command
+from ..game import BANDS, CHORES, Chore, Command
 from ..meeting import STAGE_JA, Speech
 from ..village import Village, direction
 from .base import Controller, View, Walker
+from .crow import Pilot, bands_left
 
 if TYPE_CHECKING:
     from ..meeting import Answer, Ask, Meeting
@@ -227,6 +228,9 @@ class Llm(Controller):
         self.count = {"llm_calls": 0, "llm_failures": 0, "llm_prompt_tokens": 0, "llm_completion_tokens": 0}
         cfg = view.cfg
         base = {**cfg.to_dict(), "name": view.name, "mates": view.mates, "once": cfg.kills_per_day == 1}
+        self.areas = "、".join(f"{a}（{'・'.join(ps)}）" for a, ps in view.village.areas.items())
+        clock = lambda m: f"{m // 60}:{m % 60:02d}"     # noqa: E731
+        base |= {"areas": self.areas, "bands": "、".join(f"{n}（{clock(a)}〜{clock(b)}）" for n, a, b in BANDS)}
         base["rules"] = prompts.render("rules", {**base, "map": describe_map(view.village, cfg.speed, cfg.day_bell)})
         self.system = prompts.render("wolf" if view.is_wolf else "villager", base)
         self._job: Optional[Future] = None
@@ -240,6 +244,9 @@ class Llm(Controller):
         self._ask: Optional["Ask"] = None
         self._no = 0
         self._system_logged = False
+        self.pilot = Pilot(view)
+        self._crow_day = 0
+        self._caw: Optional[tuple[str, str]] = None        # カラスのとき：今日鳴くと決めた (方面, 時間帯)
 
     def info(self) -> dict[str, Any]:
         s = self.client.s
@@ -314,6 +321,8 @@ class Llm(Controller):
     # ── 支度の時間 ──
     def act(self) -> Command:
         v = self.view
+        if v.me.crow:
+            return self._crow()
         if v.day != self._day:
             self._day, self._plan, self._sign = v.day, None, None
             self.walker.stop()
@@ -326,6 +335,39 @@ class Llm(Controller):
         cmd = self._carry_out() if self._plan else Command()
         cmd.say, self._say = self._say, ""
         return cmd
+
+    def _crow(self) -> Command:
+        """カラス：LLM が決めるのは、今日どこで鳴くかだけ（1 日 1 回聞く）。飛ぶことと支度は Pilot が受け持つ"""
+        v = self.view
+        if self._crow_day != v.day:
+            self._crow_day, self._caw = v.day, None
+            if self._job is not None:
+                self._discard()
+            bands = bands_left(v)
+            if v.can_caw and bands:
+                self._ask_caw(bands)
+        ok, got = self._result()
+        if ok:
+            self._caw = got
+        if self._caw and v.can_caw and (cmd := self.pilot.caw_at(*self._caw)):
+            return cmd
+        return self.pilot.chore()
+
+    def _ask_caw(self, bands: list[str]) -> None:
+        v = self.view
+        user = self.prompts.render("mimic" if v.is_wolf else "crow", {
+            "name": v.name, "mates": [n for n in v.mates if n in v.known_alive], "day": v.day, "clock": v.clock, "seconds_left": round(v.seconds_left),
+            "record": v.memory.log(), "meetings": self._meetings(), "areas": self.areas, "bands": "、".join(bands)})
+
+        def check(data: dict) -> Optional[tuple[str, str]]:
+            area, band = str(data.get("area") or "").strip(), str(data.get("band") or "").strip()
+            if not area:
+                return None
+            if area not in v.village.areas or band not in bands:
+                raise ValueError(f"「{area}・{band}」は選べない。方面は {'、'.join(v.village.areas)}、時間帯は {'、'.join(bands)} から選ぶ")
+            return area, band
+
+        self._start("mimic" if v.is_wolf else "crow", user, check, None)
 
     def _signs(self) -> tuple:
         """聞き直すきっかけになるもの"""
@@ -564,6 +606,9 @@ class Llm(Controller):
         return self._result()
 
     def on_meeting_end(self, meeting: "Meeting") -> None:
+        self._past.append(meeting.transcript().rstrip())
+
+    def overhear(self, meeting: "Meeting") -> None:
         self._past.append(meeting.transcript().rstrip())
 
     def close(self) -> None:

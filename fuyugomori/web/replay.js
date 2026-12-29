@@ -6,7 +6,7 @@ const rows = t => t.trim().split('\n').filter(Boolean).map(x => JSON.parse(x));
 const LIE = { at: '居場所', did: '納品', saw: '目撃', body: '亡骸の発見', sus: '本心ではない疑い', deny: '人狼であることの否定', attack: '襲うところの目撃', relay: '伝え聞いた襲撃', change: '変身の目撃', alone: '誰にも会っていない' };
 
 export function eventText(e) {
-  const fake = e.fake ? '（ふり）' : '', names = (a, h) => a?.length ? `（${h}：${a.join('、')}）` : '';
+  const fake = e.fake ? '（ふり）' : e.crow ? '（カラス）' : '', names = (a, h) => a?.length ? `（${h}：${a.join('、')}）` : '';
   switch (e.kind) {
     case 'dawn': return [`${e.day}日目の朝`];
     case 'pick': return [`${e.who}が${e.item}を用意した${fake}`];
@@ -19,6 +19,7 @@ export function eventText(e) {
     case 'speech': return [`${e.who}${e.to ? `→${e.to}` : ''}：${e.text}` + (e.claims?.some(c => c.lie) ? `（嘘：${e.claims.filter(c => c.lie).map(c => [LIE[c.k] || c.k, c.who, c.item, c.place].filter(Boolean).join(' ')).join('、')}）` : ''), e.claims?.some(c => c.lie)];
     case 'ballot': return [`${e.stage === 'nominate' ? '指名' : '決選'}：${Object.entries(e.votes).map(([a, b]) => `${a}→${b || '棄権'}`).join('、')}`];
     case 'exile': return [e.who ? `${e.who}が追放された（${e.role === 'wolf' ? '人狼' : '村人'}）` : '誰も追放されなかった', 1];
+    case 'caw': return [`${e.who}のカラスが${e.place}で鳴いた（${e.band}、${e.area}）${e.mimic ? '。人狼の鳴きまね' : ''}`, 1];
     case 'takeover': return [`${e.who}の人が席を離れ、ボットが引き継いだ`];
     case 'game_over': return [e.winner === 'wolf' ? '人狼の勝ち' : e.winner ? '村人の勝ち' : '勝者なし', 1];
     default: return null;

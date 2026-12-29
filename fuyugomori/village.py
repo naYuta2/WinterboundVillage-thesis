@@ -61,6 +61,8 @@ class Village:
             raise ValueError(f"マップに知らない文字がある: {unknown}")
         self.place_names: dict[str, str] = legend["places"]
         self.stations = {k: Spot(k, v["x"] + .5, v["y"] + .5, v["place"], v["label"]) for k, v in legend["stations"].items()}
+        self.areas: dict[str, list[str]] = legend.get("areas", {})      # 方面 → 場所
+        self._area = {p: a for a, ps in self.areas.items() for p in ps}
         self.bells = [Spot(b["id"], b["x"] + .5, b["y"] + .5, b["place"], b["label"]) for b in legend["bells"]]
         self.seats = [tuple(s) for s in legend["seats"]]
         self._solid = [[c in SOLID for c in r] for r in self.terrain]
@@ -280,6 +282,10 @@ class Village:
         return not any(self.blocked(p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n, r + .02) for k in range(1, n + 1))
 
     # ── 全員が知っている、村のようす ──
+    def area(self, place: str) -> str:
+        """場所の方面（北西・北東・南西・南東）"""
+        return self._area.get(place, "")
+
     def nearby_places(self, place: str) -> list[tuple[str, float]]:
         """place から近い順の (場所, 歩く距離)"""
         x, y = self.center(place)

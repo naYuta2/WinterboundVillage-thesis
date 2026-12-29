@@ -70,7 +70,7 @@ function renderSide(app, m, god) {
   if (!tabs.some(t => t[0] === tab)) tab = tabs[0][0];
   const pane = el('div', { class: 'pane' });
   if (tab === 'record') {
-    pane.append(el('p', { class: 'quiet' }, '選ぶと、話す文に入ります。'));
+    pane.append(el('p', { class: 'quiet' }, m.crow ? '死んだあとの記録も続いています。' : '選ぶと、話す文に入ります。'));
     let day = 0;
     for (const [d, clock, text, kind] of m.record) {
       if (d !== day) { day = d; pane.append(el('h3', {}, `${d}日目`)); }
@@ -98,7 +98,7 @@ function renderHand(app, m, mine, isVote) {
   const mode = mine ? (isVote ? `vote${mine.id}${choice}` : `speak${mine.id}`) : `wait${canHand}${raised}`;
   if (!mine) {
     const voting = m.stage === 'nominate' || m.stage === 'verdict', who = m.waiting[0];
-    shown.wait.textContent = !m.lines.length && !m.ballots.length && m.stage === 'testimony' ? '全員が集会所に集まりました。' : voting ? `開票を待っています（あと ${m.waiting.length} 人）` : who ? `${who}が話そうとしています` : '';
+    shown.wait.textContent = (m.crow ? '集会所の屋根から聞いています（話すことはできません）。' : '') + (!m.lines.length && !m.ballots.length && m.stage === 'testimony' ? '全員が集会所に集まりました。' : voting ? `開票を待っています（あと ${m.waiting.length} 人）` : who ? `${who}が話そうとしています` : '');
   }
   if (box.dataset.mode === mode) return;
   box.dataset.mode = mode; box.classList.toggle('mine', !!mine);

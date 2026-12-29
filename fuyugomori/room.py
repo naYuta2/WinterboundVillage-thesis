@@ -6,6 +6,7 @@ server.py（WebSocket）と、ブラウザだけで動く版（web/worker.js）�
 
 from __future__ import annotations
 
+import math
 import random
 import secrets
 import time
@@ -24,7 +25,7 @@ from .record import _lie_text, frame
 from .session import Session
 from .village import SOLID, OPAQUE, Village
 
-OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "day_bell", "kills_per_day", "beast_form", "beast_anonymous",
+OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "day_bell", "kills_per_day", "beast_form", "beast_anonymous", "crows", "crow_caw", "crow_mimic",
            "ledger", "reveal_role", "announce_body_place", "autopsy", "pawprints")
 REJOIN_SECONDS = 90
 ROLE_SECONDS = 9             # 試合の始めに、自分の役を読む間
@@ -120,7 +121,7 @@ class Room:
         v = self.village
         return {
             "t": "static", "id": c.id, "token": c.token, "names": list(NAMES),
-            "map": {"terrain": v.terrain, "codes": v._codes, "places": v.place_names, "solid": "".join(sorted(SOLID)), "opaque": "".join(sorted(OPAQUE)),
+            "map": {"terrain": v.terrain, "codes": v._codes, "places": v.place_names, "areas": v.areas, "solid": "".join(sorted(SOLID)), "opaque": "".join(sorted(OPAQUE)),
                     "stations": [{"id": s.id, "x": s.x, "y": s.y, "place": s.place, "label": s.label} for s in v.stations.values()],
                     "bells": [{"id": s.id, "x": s.x, "y": s.y, "place": s.place, "label": s.label} for s in v.bells]},
             "chores": {k: {"src": x.src, "dst": x.dst, "pick": x.pick, "drop": x.drop} for k, x in CHORES.items()},
@@ -302,7 +303,16 @@ class Room:
         return not any(x.online and x is not c and x.seat for x in self.clients.values())
 
     def _alive_human(self):
-        return (n for n, k in self.session.controllers.items() if k.kind == "human" and self.session.game.players[n].alive)
+        """まだ遊んでいる人間（カラスになった人も含む）"""
+        g = self.session.game
+        return (n for n, k in self.session.controllers.items() if k.kind == "human" and (g.players[n].alive or g.players[n].crow))
+
+    def _sees_all(self, c: Client) -> bool:
+        """全員の正体まで見せてよい人：観戦だけの人と、（カラスにならない設定で）死んだ人"""
+        if not c.seat:
+            return True
+        p = self.session.game.players[c.seat]
+        return not p.alive and not p.crow
 
     def _to_bot(self, seat: str) -> None:
         s = self.session
@@ -340,23 +350,26 @@ class Room:
         for c in self.clients.values():
             if not c.online:
                 continue
-            god = not c.seat or not g.players[c.seat].alive
+            god = self._sees_all(c)
+            me = g.players.get(c.seat)
             k = e["kind"]
-            if k == "talk" and (god or c.seat == e["who"] or c.seat in e["heard"]):
+            if k == "talk" and (god or c.seat == e["who"] or c.seat in e["heard"] or me.crow and math.hypot(e["x"] - me.x, e["y"] - me.y) <= g.cfg.hearing):
                 seen = god or c.seat == e["who"] or e["who"] in g.players[c.seat].seen.people
                 self._send(c.id, {"t": "talk", "who": e["who"], "text": e["text"], **({"x": e["x"], "y": e["y"]} if seen else {})})
             elif k in ("pick", "drop") and (god or e["who"] == c.seat):
                 self._send(c.id, {"t": "chore", "who": e["who"], "kind": k, "item": e["item"]})
-            elif k == "kill" and (god or c.seat in (e["victim"], e["killer"]) or c.seat in e["witnesses"]):
-                self._send(c.id, {"t": "kill", "victim": e["victim"], "you": c.seat == e["victim"], "mine": c.seat == e["killer"],
+            elif k == "kill" and (god or c.seat in (e["victim"], e["killer"]) or c.seat in e["witnesses"] or me.crow and e["killer"] in me.seen.people):
+                self._send(c.id, {"t": "kill", "victim": e["victim"], "you": c.seat == e["victim"], "crow": g.cfg.crows, "caller": g.cfg.crow_caw and g.caller == e["victim"], "mine": c.seat == e["killer"],
                                   "by": "" if g.cfg.beast_form and not god else e["killer"], "x": e["x"], "y": e["y"]})
+            elif k == "caw" and (god or e["who"] == c.seat):
+                self._send(c.id, {"t": "caw", "who": e["who"], "place": e["place"], "area": e["area"], "band": e["band"], "mimic": e["mimic"]})
             elif k in ("dawn", "meeting_open"):
                 self._send(c.id, {"t": k, "day": e["day"], **({"handed": e["handed"].get(c.seat, [])} if k == "dawn" else {"reason": e["reason"]})})
 
     def _push(self, c: Client) -> None:
         s = self.session
         g = s.game
-        god = not c.seat or not g.players[c.seat].alive
+        god = self._sees_all(c)
         if s.closing:
             self._once(c, "closing", self._closing_state(c, s.closing))
             return
@@ -403,15 +416,20 @@ class Room:
             near["ring"] = bool(p.evidence)
         if p.is_wolf:
             near["prey"] = g.prey(p) or ""
+        if p.crow:
+            near["caw"] = g.can_caw(p)
+        ctl = self.session.controllers[seat]
         return {
             "t": "snap", "k": g.tick, "day": g.day, "min": round(g.minutes(), 1), "left": round(g.seconds_left, 1), "place": g.place(p),
             "me": {"x": round(p.x, 3), "y": round(p.y, 3), "a": round(p.angle, 2), "form": p.form, "fl": round(p.form_left / 20, 1), "cd": round(p.cooldown / 20, 1),
                    "fed": p.fed, "full": p.is_wolf and not g.kills_left(p), "stun": p.stun > 0, "carry": p.carry.kind.item if p.carry else "", "mv": p.moving,
-                   "work": [p.work.kind, round(p.work.done / p.work.need, 2)] if p.work else None, "ev": len(p.evidence)},
+                   "work": [p.work.kind, round(p.work.done / p.work.need, 2)] if p.work else None, "ev": len(p.evidence),
+                   **({"crow": True, "voice": "mimic" if p.is_wolf and g.cfg.crow_mimic and g.cfg.crow_caw else "caw" if g.cfg.crow_caw and g.caller == seat else "", "spent": p.mimicked, "auto": getattr(ctl, "auto", False)} if p.crow else {})},
             "p": [[q.name, round(q.x, 2), round(q.y, 2), round(q.angle, 2), q.carrying, q.working, q.changing, int(q.moving)] for q in v.people],
             "w": [[b.id, round(b.x, 2), round(b.y, 2), round(g.players[n].angle, 2), b.name, int(g.players[n].moving)]
                   for b in v.beasts for n in [next(m for m in p.seen.beasts if g.players[m].beast_id == b.id)]],
             "b": [[b.name, round(b.x, 2), round(b.y, 2)] for b in v.bodies],
+            **({"c": [[n, round(q.x, 2), round(q.y, 2), round(q.angle, 2), q.carry.kind.item if q.carry else "", int(q.moving)] for n in p.seen.crows for q in [g.players[n]]]} if p.crow else {}),
             "near": near,
         }
 
@@ -419,7 +437,7 @@ class Room:
         g = self.session.game
         p, s = g.players[seat], g.sight(g.players[seat])
         return [[q.x, q.y, q.angle, g.tick - q.tick, int(g.paw(q))] for q in g.prints
-                if abs(q.x - p.x) <= s and abs(q.y - p.y) <= s and self.village.can_see(p.x, p.y, q.x, q.y, s, 0.1)]
+                if abs(q.x - p.x) <= s and abs(q.y - p.y) <= s and (p.crow or self.village.can_see(p.x, p.y, q.x, q.y, s, 0.1))]
 
     def _meeting_state(self, c: Client, god: bool) -> dict:
         s = self.session
@@ -439,11 +457,13 @@ class Room:
             "waiting": sorted(m.asks) if voting else list(m.asks), "hands": list(m.hands), "mine": mine,
             "dead": list(g.known_dead), "exiled": {n: r if g.cfg.reveal_role else "" for n, r in g.exiled.items()},
         }
-        if c.seat and g.players[c.seat].alive:
+        me = g.players.get(c.seat)
+        if me and (me.alive or me.crow):
+            state["crow"] = me.crow
             mem = g.memories[c.seat]
             state["record"] = [[e["day"], e["clock"], mem.text(e), e["kind"]] for e in sorted(mem.entries, key=lambda e: e["tick"])
                                if e["kind"] not in ("meeting", "exile", "dawn")]
-            state["past"] = [x.transcript() for x in s.meetings[:-1] if c.seat in x.alive]
+            state["past"] = [x.transcript() for x in s.meetings[:-1] if c.seat in x.alive or me.crow]
         if god:
             state["roles"] = {n: p.role for n, p in g.players.items()}
             state["lies"] = {e["no"]: [_lie_text(x) for x in e.get("claims", []) if x.get("lie")] for e in s.log
@@ -454,7 +474,7 @@ class Room:
         """寄り合いの結び：開票と、誰が追放されたか"""
         g = self.session.game
         return {"t": "closing", "no": m.no, "header": m.header(), "exiled": m.exiled, "you": bool(m.exiled) and m.exiled == c.seat,
-                "role": g.exiled.get(m.exiled, "") if g.cfg.reveal_role else "", "ballots": [self._ballot(b) for b in m.ballots], "over": g.phase == "over"}
+                "role": g.exiled.get(m.exiled, "") if g.cfg.reveal_role else "", "ballots": [self._ballot(b) for b in m.ballots], "over": g.phase == "over", "crow": g.cfg.crows, "mimic": g.cfg.crow_caw and g.cfg.crow_mimic}
 
     def _ballot(self, b) -> dict:
         """投票の結果。公開しない設定なら、数だけ"""
@@ -474,8 +494,10 @@ class Room:
         return {
             "t": "over", "winner": g.winner, "reason": g.win_reason, "text": WIN_TEXT[(g.winner, g.win_reason)],
             "players": [{"name": p.name, "role": p.role, "role_ja": ROLE_JA[p.role], "fate": p.fate, "by": s.controllers[p.name].kind,
-                         "done": sum(d["who"] == p.name for d in g.deliveries)} for p in g.players.values()],
+                         "done": sum(d["who"] == p.name and not d["crow"] for d in g.deliveries),
+                         "crow_done": sum(d["who"] == p.name and d["crow"] for d in g.deliveries)} for p in g.players.values()],
             "kills": [{**k, "clock": g.clock(k["tick"])} for k in g.kills], "meetings": [m.header() for m in s.meetings],
             "results": [m.exiled for m in s.meetings], "lines": lines, "summary": s.result,
+            "caws": [{k: e[k] for k in ("day", "clock", "who", "place", "area", "band", "mimic")} for e in s.log if e["kind"] == "caw"],
             "run": s.recorder.dir.name if s.recorder else "",
         }

@@ -20,6 +20,7 @@ from ..meeting import Speech
 from ..village import Spot
 from ..words import TONES
 from .base import Controller, Person, View, Walker
+from .crow import BotCrow
 from .mind import Mind, WolfMind
 
 if TYPE_CHECKING:
@@ -53,10 +54,13 @@ class Bot(Controller):
         self._report = False
         self._patience = 0.0
         self._hungry = 0
+        self.crow = BotCrow(view, self.rng)
 
     # ── 支度の時間 ──
     def act(self) -> Command:
         v = self.view
+        if v.me.crow:
+            return self.crow.act()
         if v.day != self._day:                            # 朝：動き出しを少しずらす
             self._day, self._ring, self._hunt, self._flee_to = v.day, None, None, None
             self.walker.stop()

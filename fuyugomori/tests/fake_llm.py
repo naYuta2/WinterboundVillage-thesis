@@ -50,6 +50,9 @@ class FakeLlm(ThreadingHTTPServer):
             best = [o for o in options if o[0] in ("attack", "ring")] or [o for o in options if o[0] == "chore"][:1] or options
             do, target = self.rng.choice(best)
             return {"think": "偽の考え", "do": do, "target": target, "say": "こんにちは" if self.rng.random() < .1 else ""}
+        if "# 鳴くこと" in user or "# 鳴きまね" in user:
+            areas = re.findall(r"(\w+)（", user.split("- 方面：")[1].split("\n")[0])
+            return {"think": "偽の考え", "area": self.rng.choice(areas), "band": self.rng.choice(user.split("選べる時間帯：")[1].split("\n")[0].split("、"))}
         if "の投票だ。" in user:
             names = re.search(r"選べるのは ([^。]+)。", user)[1].split("、")
             return {"think": "偽の考え", "vote": self.rng.choice(names + ["棄権"])}

@@ -10,14 +10,16 @@ from ..config import TPS
 from ..game import CHORES, Command
 from ..meeting import Speech
 from .base import Controller, View
+from .crow import Pilot
 from .mind import Mind
 
 if TYPE_CHECKING:
     from ..meeting import Answer, Ask, Meeting
 
-ACTS = ("work", "ring", "change", "attack")
+ACTS = ("work", "ring", "change", "attack", "caw")
 STOP_REACH = 0.4       # 止まった位置として受け取る、今の位置からの距離の上限（ユニット）
 STOP_TICKS = 4         # そこまで詰めるのに使ってよい tick
+IDLE_SECONDS = 12      # カラスのとき、これだけ操作がなければ、支度は自動で進める（1 人でも手を止めると、村人が支度で勝てなくなるので）
 
 
 class Human(Controller):
@@ -28,6 +30,8 @@ class Human(Controller):
         self._move = (0.0, 0.0)
         self._stop: Optional[tuple[float, float, int]] = None       # 画面で止まった位置（x, y, 残りの tick）
         self._act = ("", "")
+        self._touched = 0                                 # 最後に操作した tick（カラスのとき）
+        self.pilot = Pilot(view)
         self._say = ""
         self._ask: Optional["Ask"] = None
         self._answer: Optional["Answer"] = None
@@ -41,11 +45,14 @@ class Human(Controller):
         except (TypeError, ValueError, IndexError, KeyError):
             return
         if math.isfinite(x) and math.isfinite(y):
+            if x or y:
+                self._touched = self.view.tick
             self._move = (x, y)
             self._stop = (sx, sy, STOP_TICKS) if x == y == 0 and math.isfinite(sx) and math.isfinite(sy) else None
 
     def press(self, act: str, target: str = "") -> None:
         if act in ACTS:
+            self._touched = self.view.tick
             self._act = (act, str(target))
 
     def say(self, text: str) -> None:
@@ -73,12 +80,20 @@ class Human(Controller):
         if self._stop:
             self._settle(cmd)
         self._act, self._say = ("", ""), ""
-        return cmd
+        if not self.view.me.crow:
+            self._touched = self.view.tick
+        return self.pilot.chore() if self.auto else cmd
+
+    @property
+    def auto(self) -> bool:
+        """手を離しているカラス。支度だけを自動で進める（鳴くのは本人だけ）。操作すれば、すぐ本人に戻る"""
+        v = self.view
+        return v.me.crow and v.tick - max(self._touched, v.dawn) > IDLE_SECONDS * TPS
 
     def _settle(self, cmd: Command) -> None:
         """画面で止まった位置まで詰める。作業や襲撃を始めたら、もう動かない"""
         me, (x, y, left) = self.view.me, self._stop
-        step = (self.view.cfg.beast_speed if me.form == "beast" else self.view.cfg.speed) / TPS
+        step = (self.view.cfg.crow_speed if me.crow else self.view.cfg.beast_speed if me.form == "beast" else self.view.cfg.speed) / TPS
         d = math.hypot(x - me.x, y - me.y)
         k = min(1.0, d / step)
         if cmd.act or me.work or left <= 0 or d > STOP_REACH or k <= 0.05:

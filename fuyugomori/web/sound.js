@@ -21,6 +21,7 @@ function noise(t, len, vol, freq, q = .8) {
 }
 const PLAY = {
   dusk(t) { for (const [k, v] of [[0, .5], [.34, .42], [.6, .34], [.8, .26], [.95, .2]]) { tone(1480, t + k, .07, v * .5, 'triangle', 1180); noise(t + k, .03, v * .5, 2400); } },      // 日没を知らせる拍子木
+  caw(t) { for (const k of [0, .34]) { tone(620, t + k, .22, .1, 'sawtooth', 430); tone(905, t + k, .2, .05, 'square', 640); noise(t + k, .2, .12, 1500, .7); } },
   bell(t) { for (const k of [0, .85, 1.7]) for (const [r, v] of [[1, .22], [2.01, .12], [2.74, .09], [4.1, .04]]) tone(330 * r, t + k, 2.4 / r + .4, v); },
   step(t) { noise(t, .07, .1, 1500 + Math.random() * 500); },
   paw(t) { noise(t, .06, .14, 600); },

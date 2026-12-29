@@ -33,13 +33,14 @@ if TYPE_CHECKING:
 TRACK_EVERY = TPS
 FRAME_EVERY = 4
 FORMS = {"human": 0, "to_beast": 1, "beast": 2, "to_human": 3}
+CROW = 4
 
 
 def frame(g: "Game") -> dict:
     """再生・観戦のための、全員の今の姿（正解）"""
     return {
         "t": g.tick,
-        "p": [[round(p.x, 2), round(p.y, 2), round(p.angle, 2), int(p.alive), FORMS[p.form], p.carry.kind.item if p.carry else "",
+        "p": [[round(p.x, 2), round(p.y, 2), round(p.angle, 2), int(p.alive), CROW if p.crow else FORMS[p.form], p.carry.kind.item if p.carry else "",
                p.work.kind if p.work else "", round(p.work.done / p.work.need, 2) if p.work else 0, int(p.moving)] for p in g.players.values()],
         "b": [[b.victim, round(b.x, 2), round(b.y, 2)] for b in g.bodies],
     }
@@ -96,9 +97,9 @@ class Recorder:
             self._add(self.system / "frames.jsonl", frame(g))
         if g.tick % TRACK_EVERY == 0:
             for n, p in g.players.items():
-                if p.alive:
+                if p.alive or p.crow:
                     self._add(self.system / n / "track.jsonl", {
-                        "tick": g.tick, "x": round(p.x, 2), "y": round(p.y, 2), "place": g.place(p), "form": p.form,
+                        "tick": g.tick, "x": round(p.x, 2), "y": round(p.y, 2), "place": g.place(p), "form": "crow" if p.crow else p.form,
                         "in_sight": p.seen.people, "beasts": p.seen.beasts, "bodies": p.seen.bodies,
                         "carry": p.carry.kind.item if p.carry else "", "work": p.work.spot.label if p.work else ""})
         if g.tick % (30 * TPS) == 0:
@@ -141,7 +142,8 @@ def summary(g: "Game", events: list[dict]) -> dict:
         "seconds": round(g.tick / TPS, 1), "meetings": g.meeting_no, "bell_meetings": sum(e["kind"] == "meeting_open" and e["reason"] == "bell" for e in events),
         "kills": len(g.kills), "kills_seen": sum(bool([w for w in k["witnesses"] if not g.players[w].is_wolf]) for k in g.kills),
         "exiled": dict(g.exiled), "wolves_exiled": sum(r == "wolf" for r in g.exiled.values()),
-        "chores_done": done, "chores_total": total, "speeches": len(speeches),
+        "chores_done": done, "chores_total": total, "chores_by_crows": sum(d["crow"] for d in g.deliveries),
+        "caws": sum(e["kind"] == "caw" and not e["mimic"] for e in events), "mimics": sum(e["kind"] == "caw" and e["mimic"] for e in events), "speeches": len(speeches),
         "wolf_speeches": sum(g.players[e["who"]].is_wolf for e in speeches),
         "villager_votes": len(crew_votes), "villager_votes_on_wolf": sum(bool(v) and g.players[v].is_wolf for v in crew_votes),
         "villager_votes_abstain": sum(not v for v in crew_votes),
@@ -175,7 +177,7 @@ def truth_md(g: "Game", events: list[dict], transcripts: list[str]) -> str:
     return "\n".join(out) + "\n"
 
 
-LIE_JA = {"at": "居場所", "did": "納品", "saw": "目撃", "body": "亡骸の発見", "sus": "本心ではない疑い", "deny": "人狼であることの否定", "attack": "襲うところの目撃", "relay": "伝え聞いた襲撃", "change": "変身の目撃", "alone": "誰にも会っていない"}
+LIE_JA = {"at": "居場所", "did": "納品", "saw": "目撃", "body": "亡骸の発見", "sus": "本心ではない疑い", "deny": "人狼であることの否定", "attack": "襲うところの目撃", "relay": "伝え聞いた襲撃", "doubt": "鳴き声への疑い", "change": "変身の目撃", "alone": "誰にも会っていない"}
 
 
 def _lie_text(c: dict) -> str:
@@ -186,7 +188,7 @@ def _lie_text(c: dict) -> str:
 def _event_text(e: dict) -> str:
     k, who = e["kind"], e.get("who", "")
     seen = lambda key: f"（見ていた人：{'、'.join(e[key])}）" if e.get(key) else ""     # noqa: E731
-    fake = "（ふり）" if e.get("fake") else ""
+    fake = "（ふり）" if e.get("fake") else "（カラス）" if e.get("crow") else ""
     return {
         "dawn": lambda: "朝" + (f"。支度の引き継ぎ：{'、'.join(f'{n}に{len(c)}つ' for n, c in e['handed'].items())}" if e["handed"] else ""),
         "pick": lambda: f"{who}が{e['place']}で{e['item']}を用意した{fake}",
@@ -199,6 +201,7 @@ def _event_text(e: dict) -> str:
         "talk": lambda: f"{who}「{e['text']}」" + (f"（聞こえた人：{'、'.join(e['heard'])}）" if e["heard"] else "（誰にも聞こえなかった）"),
         "meeting_open": lambda: f"寄り合い{e['no']}（" + (f"{e['caller']}が{e['bell']}の鐘を鳴らした" if e["reason"] == "bell" else "日没") + "）",
         "exile": lambda: f"{who}（{ROLE_JA[e['role']]}）が追放された" if who else "誰も追放されなかった",
+        "caw": lambda: f"{who}のカラスが{e['place']}で鳴いた（{e['band']}、{e['area']}）" + ("。人狼の鳴きまね" if e["mimic"] else ""),
         "takeover": lambda: f"{who}の人が席を離れ、ここからはボットが動かす",
         "game_over": lambda: WIN_TEXT[(e["winner"], e["reason"])],
     }[k]()
