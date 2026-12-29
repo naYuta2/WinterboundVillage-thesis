@@ -25,7 +25,7 @@ from .record import _lie_text, frame
 from .session import Session
 from .village import SOLID, OPAQUE, Village
 
-OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "day_bell", "kills_per_day", "beast_form", "beast_anonymous", "crows", "crow_caw", "crow_mimic",
+OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "day_bell", "kills_per_day", "beast_form", "beast_anonymous", "crows", "crow_caw", "caw_same_day", "crow_mimic",
            "ledger", "reveal_role", "announce_body_place", "autopsy", "pawprints")
 REJOIN_SECONDS = 90
 ROLE_SECONDS = 9             # 試合の始めに、自分の役を読む間
@@ -424,7 +424,7 @@ class Room:
             "me": {"x": round(p.x, 3), "y": round(p.y, 3), "a": round(p.angle, 2), "form": p.form, "fl": round(p.form_left / 20, 1), "cd": round(p.cooldown / 20, 1),
                    "fed": p.fed, "full": p.is_wolf and not g.kills_left(p), "stun": p.stun > 0, "carry": p.carry.kind.item if p.carry else "", "mv": p.moving,
                    "work": [p.work.kind, round(p.work.done / p.work.need, 2)] if p.work else None, "ev": len(p.evidence),
-                   **({"crow": True, "voice": "mimic" if p.is_wolf and g.cfg.crow_mimic and g.cfg.crow_caw else "caw" if g.cfg.crow_caw and g.caller == seat else "", "spent": p.mimicked, "auto": getattr(ctl, "auto", False)} if p.crow else {})},
+                   **({"crow": True, "voice": "mimic" if p.is_wolf and g.cfg.crow_mimic and g.cfg.crow_caw else "caw" if g.cfg.crow_caw and g.caller == seat else "", "spent": p.mimicked, "tomorrow": p.fell_day == g.day and not g.cfg.caw_same_day, "auto": getattr(ctl, "auto", False)} if p.crow else {})},
             "p": [[q.name, round(q.x, 2), round(q.y, 2), round(q.angle, 2), q.carrying, q.working, q.changing, int(q.moving)] for q in v.people],
             "w": [[b.id, round(b.x, 2), round(b.y, 2), round(g.players[n].angle, 2), b.name, int(g.players[n].moving)]
                   for b in v.beasts for n in [next(m for m in p.seen.beasts if g.players[m].beast_id == b.id)]],

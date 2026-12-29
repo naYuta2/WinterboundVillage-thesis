@@ -100,6 +100,7 @@ class Player:
     alive: bool = True
     fate: str = ""                         # killed / exiled
     crow: bool = False                     # 死んだあと、カラスになって村にいる（alive は False のまま）
+    fell_day: int = 0                      # 死んだ（追放された）日
     mimicked: bool = False                 # 鳴きまねを、もう使った（追放された人狼）
     chores: list[Chore] = field(default_factory=list)
     carry: Optional[Chore] = None
@@ -443,7 +444,7 @@ class Game:
     def _become_crow(self, p: Player) -> None:
         if not p.is_wolf and not self.caller:
             self.caller = p.name
-        p.crow = self.cfg.crows
+        p.crow, p.fell_day = self.cfg.crows, self.day
         self._be_human(p)
 
     def _fly(self, p: Player, c: Command) -> None:
@@ -468,8 +469,8 @@ class Game:
                 self._finish_work(p)
 
     def can_caw(self, p: Player) -> bool:
-        """今日、鳴けるか（鳴く役は 1 日 1 回、追放された人狼は 1 試合に 1 回）"""
-        if not (p.crow and self.cfg.crow_caw):
+        """今、鳴けるか（鳴く役は死んだ次の日から 1 日 1 回、追放された人狼は 1 試合に 1 回）"""
+        if not (p.crow and self.cfg.crow_caw) or (p.fell_day == self.day and not self.cfg.caw_same_day):
             return False
         if p.is_wolf:
             return self.cfg.crow_mimic and not p.mimicked and True not in self.caws
@@ -715,6 +716,7 @@ class Game:
         self.phase = "meeting"
         self.meeting_no += 1
         missing = [n for n, p in self.players.items() if not p.alive and n not in self.known_dead and n not in self.exiled]
+        could = self.cfg.caw_same_day or bool(self.known_dead or self.exiled)      # 今日、鳴けるカラスがいたかもしれないか（前の日までに誰かが欠けていたか。全員が知っている）
         self.known_dead += missing
         done, total = self.progress()
         said = self.caws.get(True) or self.caws.get(False)    # 鳴きまねがあった日は、そちらが本物の代わりになる
@@ -722,7 +724,7 @@ class Game:
             "no": self.meeting_no, "day": self.day, "clock": self.clock(), "tick": self.tick, "reason": reason,
             "caller": caller, "bell": bell.place if bell else "", "missing": missing,
             "ledger": self.ledger_counts() if self.cfg.ledger else None, "crow_goods": self.crow_goods() if self.cfg.crows else None, "done": done, "total": total,
-            "caw": {k: said[k] for k in ("area", "band")} if said else {} if self.cfg.crows and self.cfg.crow_caw else None,
+            "caw": {k: said[k] for k in ("area", "band")} if said else {} if self.cfg.crows and self.cfg.crow_caw and could else None,
             "bodies": [{"victim": b.victim, "place": b.place} for b in self.bodies] if self.cfg.announce_body_place else [],
         }
         self.emit("meeting_open", **{k: v for k, v in self.call.items() if k not in ("day", "clock", "tick")},

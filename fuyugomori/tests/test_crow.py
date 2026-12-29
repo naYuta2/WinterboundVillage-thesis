@@ -20,8 +20,8 @@ AWAY = {n: (6, 9) for n in ("ツバサ", "ナギサ", "ヒナタ")}
 
 
 def fallen(make_game, **cfg):
-    """イツキがアキラに襲われて、カラスになった試合"""
-    g = make_game(roles=ROLES, **{"day_seconds": 60, **cfg})
+    """イツキがアキラに襲われて、カラスになった試合。鳴く仕組みをすぐ確かめられるよう、その日から鳴ける設定にしてある"""
+    g = make_game(roles=ROLES, **{"day_seconds": 60, "caw_same_day": True, **cfg})
     strike(g, **AWAY)
     return g
 
@@ -103,8 +103,23 @@ def test_meeting_hears_only_area_and_band(make_game):
     assert ev["caw_by"] == "イツキ" and ev["caw_mimic"] is False          # 正解には残る
 
 
+def test_by_default_the_dead_caw_only_from_the_next_morning(make_game):
+    assert make_config({}).caw_same_day is False
+    g = fallen(make_game, caw_same_day=False)
+    p = g.players["イツキ"]
+    run(g, 60 * 20 - 100, イツキ=dict(act="caw"))              # 当日は、何度押しても鳴けない
+    assert g.phase == "day" and not g.can_caw(p) and not any(e["kind"] == "caw" for e in g.events)
+    assert not any(f.startswith("カラス") for f in to_dusk(g).facts())      # まだ誰も鳴けない日なので、触れない
+    g.close_meeting(None)
+    assert g.can_caw(p)
+    assert "カラス：今日は鳴かなかった" in to_dusk(g).facts()
+    g.close_meeting(None)
+    g.step({"イツキ": Command(act="caw")})
+    assert any(e["kind"] == "caw" and e["day"] == 3 for e in g.events)
+
+
 def test_silence_is_announced_the_same_way_with_or_without_a_crow(make_game):
-    g = make_game(roles=ROLES, day_seconds=20)
+    g = make_game(roles=ROLES, day_seconds=20, caw_same_day=True)
     assert "カラス：今日は鳴かなかった" in to_dusk(g).facts()
     assert "カラス：今日は鳴かなかった" in to_dusk(fallen(make_game, day_seconds=20)).facts()
 
@@ -235,7 +250,7 @@ def test_llm_mimic_prompt_states_the_rule_and_does_not_teach_lying(make_game):
 
 
 def test_dead_player_becomes_a_crow_and_sees_no_roles(table):                  # noqa: F811
-    t = table(day_seconds=60, players=5, wolves=1)
+    t = table(day_seconds=60, players=5, wolves=1, caw_same_day=True)
     a = t.join(name="アキラ", role="villager")
     t.send(a, "start")
     t.run(9.1)
@@ -254,6 +269,24 @@ def test_dead_player_becomes_a_crow_and_sees_no_roles(table):                  #
     t.send(a, "act", act="caw")
     t.run(.2)
     assert t.last(a, "caw")["mimic"] is False and not t.last(a, "snap")["near"]["caw"]
+
+
+def test_the_screen_says_when_the_crow_can_caw(table):                          # noqa: F811
+    t = table(day_seconds=30, players=5, wolves=1, first_cooldown_seconds=25)
+    a = t.join(name="アキラ", role="villager")
+    t.send(a, "start")
+    t.run(9.1)
+    g = t.room.session.game
+    p = g.players["アキラ"]
+    p.alive, p.fate = False, "killed"
+    g._become_crow(p)
+    t.run(.2)
+    s = t.last(a, "snap")
+    assert s["me"]["voice"] == "caw" and s["me"]["tomorrow"] and not s["near"]["caw"]
+    p.fell_day = 0                                                             # 次の日になったのと同じ
+    t.run(.2)
+    s = t.last(a, "snap")
+    assert not s["me"]["tomorrow"] and s["near"]["caw"]
 
 
 def test_a_crow_left_alone_works_by_itself(table):                             # noqa: F811

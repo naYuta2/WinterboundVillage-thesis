@@ -93,7 +93,7 @@ const on = {
       app.dead = !m.crow; keys.clear();
       cover(el('div', { class: 'card' }, m.crow ? crowPicture() : wolfPicture(), el('h2', {}, m.by ? `${m.by}に襲われた` : '襲われた'),
         el('p', {}, m.crow ? 'あなたの冬は、ここで終わった。このあとは、カラスになって村に残る。生きている人からは見えず、話もできないが、残った支度は続けられる。' : 'あなたの冬は、ここで終わった。このあとは、全員の正体を知ったうえで見届ける。'),
-        m.caller && el('p', { class: 'key' }, 'あなたは、最初に死んだ村人。1 日に 1 回だけ、鳴いて知らせることができる。'),
+        m.caller && el('p', { class: 'key' }, `あなたは、最初に死んだ村人。${app.game.config.caw_same_day ? '' : '次の朝から、'}1 日に 1 回だけ、鳴いて知らせることができる。`),
         btn(m.crow ? '飛び立つ' : '見届ける', uncover, 'main'))).className = 'cover red';
     } else if (app.screen === 'watch') feed(`${m.victim}が襲われた`, true); else { sawKill = performance.now(); toast(m.mine ? `${m.victim}を襲った` : m.by ? `${m.by}が${m.victim}を襲った！${app.game.role === 'wolf' ? '' : ` ${later()}`}` : `${m.victim}が狼に襲われた`, true, 5000); }
   },
@@ -181,7 +181,7 @@ function updateActions(s) {
   if (A.ring) A.ring.b.hidden = n.ring === undefined && !(w?.[0] === 'ring');
   if (app.crow) {
     const mimic = m.voice === 'mimic';
-    if (A.caw) setAct('caw', !!n.caw, n.caw ? `${areaOf(s.place)}のほうで${mimic ? '鳴きまねをする' : '鳴く'}` : mimic ? (m.spent ? '鳴きまねは、もう使った' : '鳴きまね') : '今日はもう鳴いた');
+    if (A.caw) setAct('caw', !!n.caw, n.caw ? `${areaOf(s.place)}のほうで${mimic ? '鳴きまねをする' : '鳴く'}` : mimic ? (m.spent ? '鳴きまねは、もう使った' : '鳴きまね') : m.tomorrow ? '鳴けるのは、次の朝から' : '今日はもう鳴いた');
     return;
   }
   if (app.game.role === 'wolf') {

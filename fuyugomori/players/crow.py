@@ -90,7 +90,7 @@ class BotCrow:
         return self.pilot.chore()
 
     def _caw(self) -> Optional[Command]:
-        """襲われた日は、その場ですぐ。次の日からは、人狼を探して、見つけた所で鳴く"""
+        """人狼を探して、見つけた所で鳴く。襲われた日にも鳴けるルール（caw_same_day）なら、その日はその場ですぐ"""
         v = self.view
         died = next((e for e in v.memory.today() if e["kind"] == "dead"), None)
         if died:
