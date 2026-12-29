@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 ROADS = ("北の道", "西の道", "東の道")
 WINDOW = 25.0          # 亡くなったころの前後（村の時計の分）
-ALIBI = 0.28           # アリバイのない人を、どれだけ強く疑うか（ボットの村人の強さ。0 なら消去法を使わない）
+ALIBI = 0.2            # アリバイのない人を、どれだけ強く疑うか（ボットの村人の強さ。0 なら消去法を使わない）
 
 
 class Mind:
@@ -100,6 +100,9 @@ class Mind:
                 self._body(d["victim"], d.get("where") or e["place"], est if est is not None else self.v.minutes_at(e["tick"]))
             elif e["kind"] == "attack":
                 self._body(d["victim"], d["where"], self.v.minutes_at(e["tick"]))
+            elif e["kind"] == "heard":                       # 昼のうちに「襲うのを見た」と聞いた
+                for c in self._told_attacks(e):
+                    self._hear(d["who"], c, None)
             elif e["kind"] == "beast" and not d["who"]:
                 t = self.v.minutes_at(e["tick"])
                 for n in self.others():
@@ -111,6 +114,11 @@ class Mind:
                 for n in self.others():
                     if any(p == d["where"] for _, _, p in self.sightings(n, t - 15 * sec, t - 2 * sec)):
                         self.reason(n, 0.2, dict(k="sus", who=n, why="trail", place=d["where"], t=t))
+
+    def _told_attacks(self, e: dict) -> list[dict]:
+        """昼に聞いた言葉のうち、「A が B を襲うのを見た」という話"""
+        d = e["data"]
+        return [c for c in parse(d["text"], d["who"], self.v.names, self.v.village.places, self.items) if c["k"] == "attack"]
 
     def _body(self, victim: str, place: str, est: float) -> None:
         if victim in self.bodies or not place:
@@ -136,7 +144,7 @@ class Mind:
                     self._hear(line.who, c, line)
         self.read = len(meeting.lines)
 
-    def _hear(self, by: str, c: dict, line: "Line") -> None:
+    def _hear(self, by: str, c: dict, line: Optional["Line"]) -> None:
         k, me = c["k"], self.v.name
         if by not in self.sus:
             return
@@ -155,7 +163,15 @@ class Mind:
             est = c.get("est") or c.get("t")
             if est is not None and c.get("place"):
                 self._body(c["who"], c["place"], est)
+        elif k == "relay":
+            self.room[c["who"]].add(by)
+            if c["who"] == me:
+                self.against_me.append(by)
+            elif c["who"] not in self.named.values():        # もう本人から聞いた話なら、重ねて数えない
+                self.bump(c["who"], 0.35 * self.cred(by))
         elif k in ("attack", "change"):
+            if self.named.get(by) == c["who"]:               # 昼に聞いた話を、寄り合いでもう一度聞いた
+                return
             self.named[by] = c["who"]
             self.room[c["who"]].update({by, by + "!"})
             if c["who"] == me:
@@ -326,6 +342,8 @@ class Mind:
             d, t = e["data"], self.v.minutes_at(e["tick"])
             if e["kind"] == "attack" and not d["mate"]:
                 out.append((0, dict(k="attack", who=d["who"], victim=d["victim"], place=d["where"], t=t)))
+            elif e["kind"] == "heard" and d["who"] in self.v.known_dead:      # 見たと言っていた人が、もう話せない
+                out += [(0, dict(k="relay", who=c["who"], victim=c["victim"], by=d["who"], t=t)) for c in self._told_attacks(e) if c["who"] != self.v.name]
             elif e["kind"] == "change" and not d["mate"]:
                 out.append((0, dict(k="change", who=d["who"], place=d["where"], t=t)))
             elif e["kind"] == "body":

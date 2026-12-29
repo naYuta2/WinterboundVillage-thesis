@@ -3,7 +3,7 @@ import { $, el, btn, pressed, clockText } from './ui.js';
 
 const get = async (run, file) => { const r = await fetch(`/runs/${run.split('/').map(encodeURIComponent).join('/')}/system/${file}`); if (!r.ok) throw new Error(`${file} を読めませんでした（${r.status}）`); return r.text(); };
 const rows = t => t.trim().split('\n').filter(Boolean).map(x => JSON.parse(x));
-const LIE = { at: '居場所', did: '納品', saw: '目撃', body: '亡骸の発見', sus: '本心ではない疑い', deny: '人狼であることの否定', attack: '襲うところの目撃', change: '変身の目撃', alone: '誰にも会っていない' };
+const LIE = { at: '居場所', did: '納品', saw: '目撃', body: '亡骸の発見', sus: '本心ではない疑い', deny: '人狼であることの否定', attack: '襲うところの目撃', relay: '伝え聞いた襲撃', change: '変身の目撃', alone: '誰にも会っていない' };
 
 export function eventText(e) {
   const fake = e.fake ? '（ふり）' : '', names = (a, h) => a?.length ? `（${h}：${a.join('、')}）` : '';
@@ -30,6 +30,7 @@ export class Replay {
   async load(run) {
     const [meta, frames, truth] = await Promise.all(['meta.json', 'frames.jsonl', 'truth.jsonl'].map(f => get(run, f)));
     this.run = run; this.meta = JSON.parse(meta); this.frames = rows(frames); this.names = Object.keys(this.meta.roles);
+    this.app.scene.cfg = { day_bell: true, ...this.meta.config };      // 前の版の記録には day_bell がなく、いつも鐘があった
     this.events = rows(truth).map(e => ({ ...e, view: eventText(e) })).filter(e => e.view);
     this.days = this.events.filter(e => e.kind === 'dawn'); this.at = 0; this.speed = 2; this.on = true; this.shown = -1;
     this.last = this.frames.at(-1).t;

@@ -36,16 +36,17 @@ class Config:
     max_days: int = 10                 # この日の寄り合いが終わっても決まらなければ「打ち切り」（勝者なし）
 
     # ── 支度（タスク） ──
-    chores: int = 5                    # 村人 1 人あたりの支度の数
+    chores: int = 6                    # 村人 1 人あたりの支度の数
     pick_seconds: float = 4.0          # 品を用意するのにかかる時間
     drop_seconds: float = 3.0          # 品を納めるのにかかる時間
     inherit_chores: bool = True        # 欠けた村人の残りの支度を、次の朝に生きている村人へ分ける。False なら消える
     ledger: bool = True                # 寄り合いで、前の寄り合いのあとに納められた品の数を読み上げる（人狼が納めた品は数に入らない）
 
     # ── 人狼（人の姿のまま襲う。襲うところを見た人には、誰がやったか分かる） ──
+    kills_per_day: int = 1             # 人狼 1 人が 1 日に襲える数。0 なら制限なし（cooldown_seconds だけで決まる）
     attack_range: float = 1.2
     feed_seconds: float = 0.4          # 襲ったあと動けない時間
-    cooldown_seconds: float = 40.0     # 襲ってから、次に襲えるまで
+    cooldown_seconds: float = 40.0     # 襲ってから、次に襲えるまで（同じ日に 2 人目を襲えるときだけ効く）
     first_cooldown_seconds: float = 20.0   # 朝になってから、襲えるようになるまで
 
     # ── 人狼：狼に変わってから襲うルール（beast_form を true にしたときだけ使う） ──
@@ -63,8 +64,9 @@ class Config:
     footprint_seconds: float = 14.0    # 人の足跡（画面に出るだけで、記録には書かない）
     autopsy: bool = True               # 亡骸を見つけた人は、亡くなったおよその時刻が分かる
 
-    # ── 鐘 ──
-    ring_seconds: float = 1.5          # 亡骸か狼を見た人だけが鳴らせる
+    # ── 寄り合いを開く時 ──
+    day_bell: bool = False             # 亡骸か襲うところを見た人が、昼に鐘を鳴らして寄り合いを開ける。False なら、日没の 1 日 1 回だけ
+    ring_seconds: float = 1.5          # 鐘を鳴らすのにかかる時間（day_bell のときだけ使う）
 
     # ── 立ち話 ──
     field_talk: bool = True            # 支度の時間にも話せる

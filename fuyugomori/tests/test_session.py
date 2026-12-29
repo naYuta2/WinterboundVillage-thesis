@@ -140,5 +140,47 @@ def test_guesses_are_not_taken_as_testimony(text):
         assert [c["who"] for c in got if c["k"] == "sus"] == ["イツキ"]
 
 
+def test_hearsay_about_an_attack():
+    names = ["アキラ", "イツキ", "カエデ", "シオン"]
+    for tone in ("polite", "plain", "blunt"):
+        c = dict(k="relay", who="イツキ", victim="カエデ", by="シオン", t=700)
+        got = parse(speak([c], tone)[0], "アキラ", names, ["祠"], [])
+        assert [(x["k"], x.get("who"), x.get("victim"), x.get("by")) for x in got if x["k"] in ("relay", "attack")] == [("relay", "イツキ", "カエデ", "シオン")], (tone, got)
+
+
+def test_a_dead_witness_is_quoted_at_the_meeting():
+    """昼に「襲うのを見た」と聞いた人は、言った本人が死んでも、寄り合いで伝える"""
+    from fuyugomori.game import Command
+    from fuyugomori.players.bot import Bot, Idle
+    names = ["アキラ", "イツキ", "カエデ", "シオン", "ツバサ"]
+    s = Session(make_config({"players": 5, "wolves": 1, "day_seconds": 20}), names=names, roles={"アキラ": "wolf"}, factories={n: Idle for n in names if n != "シオン"})
+    s.start()
+    g = s.game
+    for n, x in zip(names, (6, 7, 30, 31, 55)):
+        g.players[n].x, g.players[n].y = x, 21
+    g._look()
+    g.step({"カエデ": Command(say="アキラがツバサを襲った！ この目で見た！")})
+    g.players["カエデ"].alive, g.players["カエデ"].fate = False, "killed"
+    while g.phase == "day":
+        g.step({})
+    from fuyugomori.meeting import Meeting
+    m = Meeting(g)
+    bot: Bot = s.controllers["シオン"]
+    bot.hear(m)
+    assert bot.mind.sus["アキラ"] > bot.mind.prior
+    assert any(c["k"] == "relay" and c["who"] == "アキラ" and c["by"] == "カエデ" for c in bot.mind.testimony().claims)
+
+
+def test_every_day_has_exactly_one_meeting():
+    for seed in range(4):
+        s = Session(make_config({}), seed=seed)
+        r = s.run()
+        assert r["bell_meetings"] == 0 and r["meetings"] in (r["days"], r["days"] - 1)      # 最後の日は、日没の前に決着することがある
+        per = {}
+        for k in s.game.kills:
+            per[k["day"], k["killer"]] = per.get((k["day"], k["killer"]), 0) + 1
+        assert all(v == 1 for v in per.values())
+
+
 def test_times_are_rounded():
     assert hm(8 * 60) == "朝いちばん" and hm(10 * 60 + 24) == "10時20分ごろ"

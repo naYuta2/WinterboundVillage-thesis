@@ -20,6 +20,7 @@ function noise(t, len, vol, freq, q = .8) {
   s.connect(f).connect(g).connect(out); s.start(t);
 }
 const PLAY = {
+  dusk(t) { for (const [k, v] of [[0, .5], [.34, .42], [.6, .34], [.8, .26], [.95, .2]]) { tone(1480, t + k, .07, v * .5, 'triangle', 1180); noise(t + k, .03, v * .5, 2400); } },      // 日没を知らせる拍子木
   bell(t) { for (const k of [0, .85, 1.7]) for (const [r, v] of [[1, .22], [2.01, .12], [2.74, .09], [4.1, .04]]) tone(330 * r, t + k, 2.4 / r + .4, v); },
   step(t) { noise(t, .07, .1, 1500 + Math.random() * 500); },
   paw(t) { noise(t, .06, .14, 600); },

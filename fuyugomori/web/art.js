@@ -8,7 +8,7 @@ export const COLORS = {
 const shade = (hex, k) => {                       // k < 0 で暗く、k > 0 で明るく
   const n = parseInt(hex.slice(1), 16), m = k < 0 ? 0 : 255, a = Math.abs(k);
   const f = v => Math.round(v + (m - v) * a);
-  return `rgb(${f(n >> 16)},${f(n >> 8 & 255)},${f(n & 255)})`;
+  return '#' + [n >> 16, n >> 8 & 255, n & 255].map(v => f(v).toString(16).padStart(2, '0')).join('');
 };
 // 決まった乱数（地面のむらなどを、毎回同じ形にする）
 const rand = seed => () => { seed = seed * 16807 % 2147483647; return seed / 2147483647; };
@@ -43,57 +43,162 @@ export function drawItem(c, item, x, y, s) {
   c.save(); c.translate(x, y); c.scale(s, s); ITEM[item](c); c.restore();
 }
 
-// ── 村人。足元が (x, y + .22)、頭のてっぺんが y − .78 で、ちょうど 1 ユニット ──
+// ── 村人。足元が (x, y + .22)、頭のてっぺんが y − .78 で、ちょうど 1 ユニット。色だけでなく、形でも見分けられるように描き分ける ──
+// wear：服の形、head：髪と被り物、hair：髪の色、sub：帯・襟・前掛けなどの差し色
+const LOOKS = {
+  アキラ: { wear: 'hanten', head: 'kasa', hair: '#2b2430', sub: '#f3e6cf' }, イツキ: { wear: 'hanten', head: 'band', hair: '#2a2733', sub: '#fbf8f2' },
+  カエデ: { wear: 'apron', head: 'braids', hair: '#7a4426', sub: '#fff4df' }, シオン: { wear: 'robe', head: 'bob', hair: '#b4aecb', sub: '#e9d27a' },
+  ツバサ: { wear: 'coat', head: 'furcap', hair: '#4a3328', sub: '#a87b4f' }, ナギサ: { wear: 'coat', head: 'knit', hair: '#3b2d33', sub: '#f6efe2' },
+  ヒナタ: { wear: 'coat', head: 'hood', hair: '#4a3328', sub: '#fbf8f2' }, マコト: { wear: 'robe', head: 'beard', hair: '#e6e3ea', sub: '#3b4152' },
+  ミナト: { wear: 'hanten', head: 'topknot', hair: '#231f2c', sub: '#d9564c' }, ユズル: { wear: 'mino', head: 'kasa', hair: '#3a2f28', sub: '#cda659' },
+  リツカ: { wear: 'robe', head: 'zukin', hair: '#2a2230', sub: '#8d3557' }, ワカナ: { wear: 'apron', head: 'bun', hair: '#3a2620', sub: '#f4e9d6' },
+};
+const SKIN = '#f7dcc4';
+
+const WEAR = {
+  coat(c, col, L, side, back) {                       // 毛皮の縁の外套
+    cloth(c, col, [-.15, -.34, -.3, -.05, -.27, .13, 0, .2, .27, .13, .3, -.05, .15, -.34], side, back);
+    c.save(); shapeCoat(c); c.clip(); c.fillStyle = '#fbf8f2'; c.beginPath(); c.moveTo(-.3, .07); c.quadraticCurveTo(0, .14, .3, .07); c.lineTo(.3, .25); c.lineTo(-.3, .25); c.fill(); c.restore();
+    box(c, -.15, -.375, .3, .075, L.sub, .035);
+  },
+  hanten(c, col, L, side, back) {                     // 半纏と股引き
+    for (const k of [-1, 1]) box(c, k * .09 - .075, -.06, .15, .24, '#3d4257', .05);
+    cloth(c, col, [-.17, -.34, -.29, -.16, -.25, .02, 0, .06, .25, .02, .29, -.16, .17, -.34], side, true);
+    if (!back) { const x = side * .06; line(c, [[x - .1, -.35], [x - .02, -.1], [x - .02, .035]], L.sub, .045, 'butt'); line(c, [[x + .1, -.35], [x + .02, -.1], [x + .02, .035]], L.sub, .045, 'butt'); }
+    box(c, -.25, -.1, .5, .05, shade(col, -.45), .02);
+  },
+  apron(c, col, L, side, back) {                      // 着物と前掛け
+    cloth(c, col, [-.13, -.34, -.2, -.1, -.29, .15, 0, .21, .29, .15, .2, -.1, .13, -.34], side, true);
+    box(c, -.18, -.16, .36, .07, L.sub, .02);
+    if (!back) { const x = side * .07; poly(c, [[x - .12, -.12], [x + .12, -.12], [x + .17, .12], [x - .17, .12]], L.sub); line(c, [[x - .15, .06], [x + .15, .06]], shade(col, -.1), .02); }
+    else { poly(c, [[-.1, -.17], [0, -.13], [-.09, -.06]], L.sub); poly(c, [[.1, -.17], [0, -.13], [.09, -.06]], L.sub); }
+  },
+  robe(c, col, L, side, back) {                       // 裾の長い着物
+    cloth(c, col, [-.16, -.34, -.22, -.1, -.2, .17, 0, .21, .2, .17, .22, -.1, .16, -.34], side, true);
+    box(c, -.21, -.13, .42, .08, L.sub, .02);
+    if (!back) line(c, [[side * .06 - .08, -.35], [side * .06 + .03, -.2], [side * .06 + .03, .18]], shade(col, .45), .03, 'butt');
+  },
+  mino(c, col, L, side) {                             // 蓑
+    cloth(c, col, [-.13, -.3, -.2, -.05, -.18, .17, 0, .21, .18, .17, .2, -.05, .13, -.3], side, true);
+    for (const [y, w, h] of [[-.12, .3, .2], [-.34, .24, .28]]) {
+      poly(c, [[-w * .5, y], [w * .5, y], [w, y + h], [-w, y + h]], L.sub);
+      for (let i = -4; i <= 4; i++) line(c, [[i * w * .12, y + .02], [i * w * .24, y + h + (i % 2 ? .03 : 0)]], i % 2 ? shade(L.sub, -.22) : shade(L.sub, .2), .022);
+    }
+  },
+};
+function shapeCoat(c) { c.beginPath(); c.moveTo(-.15, -.34); c.quadraticCurveTo(-.3, -.05, -.27, .13); c.quadraticCurveTo(0, .2, .27, .13); c.quadraticCurveTo(.3, -.05, .15, -.34); c.closePath(); }
+function cloth(c, col, [ax, ay, bx, by, cx, cy, dx, dy, ex, ey, fx, fy, gx, gy], side, plain) {      // 輪郭を塗り、右側に影を付ける
+  c.beginPath(); c.moveTo(ax, ay); c.quadraticCurveTo(bx, by, cx, cy); c.quadraticCurveTo(dx, dy, ex, ey); c.quadraticCurveTo(fx, fy, gx, gy); c.closePath(); c.fillStyle = col; c.fill();
+  c.save(); c.clip(); c.fillStyle = shade(col, -.26); c.beginPath(); c.moveTo(.06, -.4); c.quadraticCurveTo(.12, 0, .06, .25); c.lineTo(.4, .25); c.lineTo(.4, -.4); c.fill();
+  if (!plain) { c.fillStyle = shade(col, -.4); c.fillRect(side * .1 - .012, -.3, .024, .5); }
+  c.restore();
+}
+
+// 被り物は 2 回に分けて呼ぶ（under：顔より後ろ、そうでなければ顔より前）
+const HEAD = {
+  hood(c, col, L, side, back, under) {
+    if (under) { c.beginPath(); c.moveTo(-.19, -.36); c.bezierCurveTo(-.27, -.7, -.1, -.79, side * -.02, -.78); c.bezierCurveTo(.14, -.77, .26, -.66, .19, -.36); c.quadraticCurveTo(0, -.27, -.19, -.36); c.fillStyle = col; c.fill(); }
+    else if (!back) { c.beginPath(); c.ellipse(side * .05, -.5, .135, .145, 0, 0, TAU); c.strokeStyle = L.sub; c.lineWidth = .045; c.stroke(); }
+  },
+  kasa(c, col, L, side, back, under) {                // 菅笠
+    if (under) { dot(c, 0, -.47, .165, L.hair, .15); return; }
+    c.beginPath(); c.moveTo(-.36, -.55); c.quadraticCurveTo(-.12, -.68, 0, -.79); c.quadraticCurveTo(.12, -.68, .36, -.55); c.quadraticCurveTo(0, -.46, -.36, -.55); c.fillStyle = '#d8b56a'; c.fill();
+    c.beginPath(); c.moveTo(0, -.79); c.quadraticCurveTo(.12, -.68, .36, -.55); c.quadraticCurveTo(.18, -.5, .06, -.505); c.closePath(); c.fillStyle = '#b48d45'; c.fill();
+    for (const x of [-.2, -.08]) line(c, [[x * .1, -.77], [x, -.52]], '#a98341', .014);
+  },
+  band(c, col, L, side, back, under) {                // 短い髪に鉢巻き
+    if (under) { dot(c, 0, -.56, .185, L.hair, .185); return; }
+    if (!back) { c.beginPath(); c.moveTo(side * .05 - .14, -.55); c.quadraticCurveTo(side * .05, -.68, side * .05 + .14, -.55); c.quadraticCurveTo(.18, -.75, 0, -.76); c.quadraticCurveTo(-.18, -.75, side * .05 - .14, -.55); c.fillStyle = L.hair; c.fill(); }
+    line(c, [[-.175, -.59], [0, -.62], [.175, -.59]], L.sub, .05, 'butt'); line(c, [[.16, -.6], [.27, -.66]], L.sub, .035); line(c, [[.16, -.59], [.27, -.55]], L.sub, .035);
+  },
+  braids(c, col, L, side, back, under) {              // 二つに編んだ髪
+    if (under) { dot(c, 0, -.56, .195, L.hair, .2); for (const k of [-1, 1]) for (let i = 0; i < 4; i++) dot(c, k * (.17 + i * .012), -.42 + i * .075, .05 - i * .004, i % 2 ? shade(L.hair, .15) : L.hair); for (const k of [-1, 1]) dot(c, k * .21, -.13, .035, col); return; }
+    if (!back) fringe(c, L, side);
+  },
+  bob(c, col, L, side, back, under) {                 // 肩までの白銀の髪
+    if (under) { c.beginPath(); c.moveTo(-.2, -.34); c.bezierCurveTo(-.27, -.66, -.14, -.78, 0, -.78); c.bezierCurveTo(.14, -.78, .27, -.66, .2, -.34); c.closePath(); c.fillStyle = L.hair; c.fill(); return; }
+    if (!back) fringe(c, L, side); else line(c, [[0, -.74], [0, -.38]], shade(L.hair, -.15), .015);
+    dot(c, .15, -.67, .035, L.sub);
+  },
+  furcap(c, col, L, side, back, under) {              // 耳あての付いた毛皮の帽子
+    if (under) { dot(c, 0, -.5, .17, L.hair, .17); return; }
+    c.beginPath(); c.moveTo(-.18, -.58); c.quadraticCurveTo(-.17, -.78, 0, -.78); c.quadraticCurveTo(.17, -.78, .18, -.58); c.closePath(); c.fillStyle = shade(L.sub, -.3); c.fill();
+    box(c, -.21, -.65, .42, .11, L.sub, .05); for (const k of [-1, 1]) box(c, k * .185 - .045, -.6, .09, .22, L.sub, .045);
+    for (let i = -3; i <= 3; i++) line(c, [[i * .055, -.64], [i * .058, -.57]], shade(L.sub, .25), .014);
+  },
+  knit(c, col, L, side, back, under) {                // 玉の付いた毛糸の帽子
+    if (under) { dot(c, 0, -.5, .175, L.hair, .18); return; }
+    c.beginPath(); c.moveTo(-.18, -.57); c.quadraticCurveTo(-.17, -.74, 0, -.74); c.quadraticCurveTo(.17, -.74, .18, -.57); c.closePath(); c.fillStyle = shade(col, -.2); c.fill();
+    for (const x of [-.09, 0, .09]) line(c, [[x, -.72], [x * 1.25, -.6]], shade(col, .25), .018);
+    box(c, -.195, -.625, .39, .075, L.sub, .035); dot(c, 0, -.745, .055, L.sub);
+  },
+  beard(c, col, L, side, back, under) {               // 白い髭の年長者
+    if (under) { dot(c, 0, -.53, .185, L.hair, .17); return; }
+    if (back) { dot(c, 0, -.64, .13, SKIN, .09); return; }
+    const x = side * .05; dot(c, x, -.66, .12, SKIN, .08);
+    c.beginPath(); c.moveTo(x - .125, -.47); c.quadraticCurveTo(x - .13, -.27, x, -.2); c.quadraticCurveTo(x + .13, -.27, x + .125, -.47); c.quadraticCurveTo(x, -.4, x - .125, -.47); c.fillStyle = L.hair; c.fill();
+    for (const k of [-1, 1]) line(c, [[x + k * .025, -.55], [x + k * .08, -.565]], L.hair, .025);
+  },
+  topknot(c, col, L, side, back, under) {             // 結い上げた髪
+    if (under) { dot(c, 0, -.54, .18, L.hair, .185); dot(c, side * -.04, -.735, .055, L.hair, .05); return; }
+    if (!back) fringe(c, L, side, .5);
+    box(c, side * -.04 - .04, -.72, .08, .03, L.sub, .01);
+  },
+  zukin(c, col, L, side, back, under) {               // 肩まで垂れる頭巾
+    if (under) { c.beginPath(); c.moveTo(-.25, -.25); c.bezierCurveTo(-.26, -.68, -.16, -.78, 0, -.78); c.bezierCurveTo(.16, -.78, .26, -.68, .25, -.25); c.quadraticCurveTo(0, -.2, -.25, -.25); c.fillStyle = shade(col, .25); c.fill(); if (back) line(c, [[-.19, -.36], [0, -.31], [.19, -.36]], L.sub, .03); return; }
+    if (!back) { fringe(c, L, side, .6); c.beginPath(); c.ellipse(side * .05, -.51, .145, .155, 0, Math.PI * .95, TAU * 1.02); c.strokeStyle = L.sub; c.lineWidth = .03; c.stroke(); }
+  },
+  bun(c, col, L, side, back, under) {                 // 団子に結った髪とかんざし
+    if (under) { dot(c, 0, -.54, .185, L.hair, .185); dot(c, side * -.1, -.71, .08, L.hair, .07); return; }
+    if (!back) fringe(c, L, side);
+    line(c, [[side * -.1 - .11, -.76], [side * -.1 + .1, -.68]], '#d9a441', .022); dot(c, side * -.1 - .11, -.76, .025, '#e5533d');
+  },
+};
+function fringe(c, L, side, k = 1) { const x = side * .05; c.beginPath(); c.ellipse(x, -.55, .13, .085 * k, 0, Math.PI, TAU); c.fillStyle = L.hair; c.fill(); }
+
+// 立ち姿。dead なら目を閉じ、色を沈める
+function figure(c, name, { side = 0, back = false, dead = false } = {}) {
+  const L = LOOKS[name] || LOOKS.ヒナタ, base = COLORS[name] || '#888', col = dead ? shade(base, -.18) : base;
+  WEAR[L.wear](c, col, L, side, back);
+  HEAD[L.head](c, col, L, side, back, true);
+  if (!back) {
+    const fx = side * .05;
+    dot(c, fx, -.5, .125, dead ? '#e6d2c4' : SKIN, .135);
+    if (L.head === 'hood') { c.beginPath(); c.ellipse(fx, -.555, .115, .075, 0, Math.PI, TAU); c.fillStyle = L.hair; c.fill(); }
+    const ex = fx + side * .03;
+    if (dead) for (const k of [-.05, .05]) line(c, [[k - .025, -.49], [k + .025, -.49]], '#5a4650', .014);
+    else {
+      for (const k of side ? [-.03, .055] : [-.048, .048]) dot(c, ex + k * (side || 1), -.49, .015, '#2c2028', .022);
+      dot(c, ex - .075, -.45, .022, 'rgba(230,110,90,.45)', .015); dot(c, ex + .075, -.45, .022, 'rgba(230,110,90,.45)', .015);
+    }
+  }
+  HEAD[L.head](c, col, L, side, back, false);
+}
+
 export function drawVillager(c, x, y, o) {
-  const { color, angle = Math.PI / 2, moving, t = 0, item, seed = 0 } = o;
+  const { name, angle = Math.PI / 2, moving, t = 0, item, seed = 0 } = o;
   const dx = Math.cos(angle), dy = Math.sin(angle), back = dy < -.75, side = Math.abs(dx) > .45 ? Math.sign(dx) : 0;
   const step = moving ? Math.sin(t * 13 + seed) : 0, bob = moving ? Math.abs(step) * .025 : Math.sin(t * 1.8 + seed) * .006;
   c.save(); c.translate(x, y);
   dot(c, 0, .21, .27, 'rgba(40,30,70,.28)', .085);
   for (const [k, s] of [[-1, step], [1, -step]]) box(c, k * .1 - .065 + side * s * .05, .08 + Math.min(0, s) * .05, .13, .14, '#3a2a2a', .05);
   c.translate(0, -bob);
-  // 外套
-  c.beginPath(); c.moveTo(-.15, -.34); c.quadraticCurveTo(-.3, -.05, -.27, .13); c.quadraticCurveTo(0, .2, .27, .13); c.quadraticCurveTo(.3, -.05, .15, -.34); c.closePath();
-  c.fillStyle = color; c.fill();
-  c.save(); c.clip();
-  c.fillStyle = shade(color, -.28); c.beginPath(); c.moveTo(.06, -.4); c.quadraticCurveTo(.12, 0, .06, .25); c.lineTo(.4, .25); c.lineTo(.4, -.4); c.fill();
-  if (!back) { c.fillStyle = shade(color, -.4); c.fillRect(side * .1 - .012, -.3, .024, .5); }
-  c.fillStyle = '#fbf8f2'; c.beginPath(); c.moveTo(-.3, .07); c.quadraticCurveTo(0, .14, .3, .07); c.lineTo(.3, .25); c.lineTo(-.3, .25); c.fill();
-  c.restore();
-  if (item && back) drawItem(c, item, side * .1, -.08, .42);
-  // 頭巾と顔
-  c.beginPath(); c.moveTo(-.19, -.36); c.bezierCurveTo(-.27, -.7, -.1, -.79, side * -.02, -.78); c.bezierCurveTo(.14, -.77, .26, -.66, .19, -.36); c.quadraticCurveTo(0, -.27, -.19, -.36); c.fillStyle = color; c.fill();
-  if (!back) {
-    const fx = side * .05;
-    dot(c, fx, -.5, .125, '#f7dcc4', .135);
-    c.beginPath(); c.ellipse(fx, -.5, .135, .145, 0, 0, TAU); c.strokeStyle = '#fbf8f2'; c.lineWidth = .04; c.stroke();
-    c.beginPath(); c.ellipse(fx, -.555, .115, .075, 0, Math.PI, TAU); c.fillStyle = '#4a3328'; c.fill();
-    const ex = fx + side * .03;
-    for (const k of side ? [-.03, .055] : [-.048, .048]) dot(c, ex + k * (side || 1), -.49, .015, '#2c2028', .022);
-    dot(c, ex - .075, -.45, .022, 'rgba(230,110,90,.45)', .015); dot(c, ex + .075, -.45, .022, 'rgba(230,110,90,.45)', .015);
-  } else { c.beginPath(); c.arc(0, -.52, .15, .3, 2.84); c.strokeStyle = shade(color, -.25); c.lineWidth = .025; c.stroke(); }
-  box(c, -.15, -.375, .3, .075, '#fbf8f2', .035);
+  if (item && back) drawItem(c, item, side * .1, -.2, .42);
+  figure(c, name, { side, back });
   if (item && !back) {
     drawItem(c, item, side * .15, -.06, .46);
-    dot(c, side * .15 - .16, -.03, .045, '#fbf8f2'); dot(c, side * .15 + .16, -.03, .045, '#fbf8f2');
+    dot(c, side * .15 - .16, -.03, .045, SKIN); dot(c, side * .15 + .16, -.03, .045, SKIN);
   }
   c.restore();
 }
 
-export function drawBody(c, x, y, color) {
+export function drawBody(c, x, y, name) {
   c.save(); c.translate(x, y + .05);
   dot(c, .05, .12, .42, 'rgba(150,28,36,.55)', .17); dot(c, -.3, .2, .1, 'rgba(150,28,36,.5)', .05); dot(c, .42, .02, .07, 'rgba(150,28,36,.5)', .04);
   c.rotate(-Math.PI / 2 + .12); c.scale(.96, .96); c.translate(.02, .28);
-  drawVillagerDown(c, color);
-  c.restore();
-}
-function drawVillagerDown(c, color) {
   for (const k of [-1, 1]) box(c, k * .1 - .06, .1, .12, .13, '#3a2a2a', .05);
-  c.beginPath(); c.moveTo(-.15, -.34); c.quadraticCurveTo(-.27, -.05, -.24, .13); c.quadraticCurveTo(0, .2, .24, .13); c.quadraticCurveTo(.27, -.05, .15, -.34); c.closePath(); c.fillStyle = shade(color, -.18); c.fill();
-  c.beginPath(); c.moveTo(-.19, -.36); c.bezierCurveTo(-.27, -.7, -.1, -.79, 0, -.78); c.bezierCurveTo(.14, -.77, .26, -.66, .19, -.36); c.quadraticCurveTo(0, -.27, -.19, -.36); c.fillStyle = shade(color, -.18); c.fill();
-  dot(c, 0, -.5, .12, '#e6d2c4', .13);
-  for (const k of [-.05, .05]) line(c, [[k - .025, -.49], [k + .025, -.49]], '#5a4650', .014);
-  box(c, -.15, -.375, .3, .07, '#ece7df', .035);
+  figure(c, name, { dead: true });
+  c.restore();
 }
 
 export function drawWolf(c, x, y, o) {
@@ -203,11 +308,24 @@ const STATION = {
   loom(c) { for (const x of [-.44, .44]) line(c, [[x, .42], [x, -.84]], '#7a4d2f', .1); line(c, [[-.5, -.78], [.5, -.78]], '#94623c', .1); line(c, [[-.5, .16], [.5, .16]], '#94623c', .09); for (let i = -7; i <= 7; i++) line(c, [[i * .052, -.74], [i * .052, .12]], '#f1ead9', .018); box(c, -.38, -.2, .76, .34, '#c8493b', .01); for (const y of [-.12, .04]) line(c, [[-.38, y], [.38, y]], '#f5d79a', .035, 'butt'); },
   ropes(c) { line(c, [[-.4, .38], [-.4, -.4]], '#7a5130', .08); line(c, [[.4, .38], [.4, -.4]], '#7a5130', .08); line(c, [[-.46, -.34], [.46, -.34]], '#94623c', .07); for (const x of [-.22, 0, .22]) { c.beginPath(); c.ellipse(x, -.1, .08, .23, 0, 0, TAU); c.strokeStyle = '#cfa869'; c.lineWidth = .06; c.stroke(); } drawItem(c, '縄', .05, .28, .4); },
 };
-function drawBell(c) {
+// 鐘のない村では、同じ場所に石灯籠が立つ（通れない場所は、どちらの決まりでも同じ）
+export function drawLantern(c, x, y, t) {
+  c.save(); c.translate(x, y);
+  dot(c, 0, .36, .34, 'rgba(50,40,90,.22)', .1);
+  poly(c, [[-.24, .4], [.24, .4], [.18, .26], [-.18, .26]], '#6f6b80'); box(c, -.09, -.16, .18, .44, '#8b879c', .03); box(c, .01, -.16, .08, .44, '#6f6b80', .02);
+  poly(c, [[-.2, -.16], [.2, -.16], [.15, -.24], [-.15, -.24]], '#a19db1'); box(c, -.16, -.5, .32, .27, '#7a768b', .03);
+  const k = .85 + Math.sin(t * 5 + x) * .08 + Math.sin(t * 11.3 + y) * .05;
+  box(c, -.1, -.46, .2, .19, `rgba(255,${Math.round(196 * k)},92,1)`, .03); line(c, [[0, -.46], [0, -.27]], '#5b576b', .02, 'butt');
+  poly(c, [[-.3, -.5], [.3, -.5], [.12, -.68], [-.12, -.68]], '#8b879c'); c.beginPath(); c.moveTo(-.31, -.52); c.quadraticCurveTo(-.1, -.76, 0, -.78); c.quadraticCurveTo(.1, -.76, .31, -.52); c.quadraticCurveTo(0, -.62, -.31, -.52); c.fillStyle = '#f7f6fb'; c.fill();
+  c.restore();
+}
+export function drawBell(c, x, y) {
+  c.save(); c.translate(x, y);
   dot(c, 0, .36, .46, 'rgba(50,40,90,.22)', .11);
   for (const x of [-.42, .42]) line(c, [[x, .4], [x * .86, -.86]], '#b5372c', .1);
   line(c, [[-.56, -.84], [.56, -.84]], '#b5372c', .11); line(c, [[-.42, -.6], [.42, -.6]], '#94291f', .06);
   c.beginPath(); c.moveTo(-.58, -.9); c.quadraticCurveTo(0, -1.05, .58, -.9); c.lineTo(.54, -.84); c.quadraticCurveTo(0, -.96, -.54, -.84); c.fillStyle = '#f7f6fb'; c.fill();
+  c.restore();
 }
 export function drawBellBody(c, x, y, swing) {
   c.save(); c.translate(x, y - .6); c.rotate(swing);
@@ -257,7 +375,8 @@ export function renderMap(world, P) {
   for (let i = 0; i < 520; i++) dot(c, r() * world.w, r() * world.h, .5 + r() * 1.8, r() < .5 ? 'rgba(255,255,255,.5)' : 'rgba(205,203,228,.22)', .2 + r() * .5);
   for (let i = 0; i < 900; i++) dot(c, r() * world.w, r() * world.h, .02 + r() * .025, 'rgba(170,166,205,.5)');
   // 踏み固めた道
-  for (const [rad, col] of [[.86, '#e4dfe4'], [.68, '#d6cfd3']]) each((t, x, y) => { if (t === ',') dot(c, x + .5, y + .5, rad, col); });
+  const trod = (t, x, y) => t === ',' || t === 'b' && [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => world.char(x + a, y + b) === ',').length >= 3;      // 広場の中の低い物は、足元も踏み固めた道にする
+  for (const [rad, col] of [[.86, '#e4dfe4'], [.68, '#d6cfd3']]) each((t, x, y) => { if (trod(t, x, y)) dot(c, x + .5, y + .5, rad, col); });
   each((t, x, y) => { if (t === ',') { const q = hash(x, y); for (let i = 0; i < 3; i++) dot(c, x + q(), y + q(), .05 + q() * .08, q() < .5 ? 'rgba(168,156,166,.45)' : 'rgba(255,255,255,.5)', .04); } });
   // 川と湖
   const wet = t => t === '~' || t === '=' ;
@@ -306,7 +425,7 @@ export function renderMap(world, P) {
   each((t, x, y) => {
     const spot = world.spotAt.get(`${x},${y}`);
     c.save();
-    if (spot) { c.translate(x + .5, y + .5); world.bellIds.has(spot.id) ? drawBell(c) : STATION[spot.id]?.(c); }
+    if (spot) { c.translate(x + .5, y + .5); STATION[spot.id]?.(c); }      // 鐘・灯籠は決まりで変わるので、scene.js が上に描く
     else if (t === 'H') { c.translate(x, y); drawTall(c, world.placeAt(x, y), hash(x, y, 5)); }
     else if (t === 'R') { c.translate(x, y); drawRock(c, hash(x, y, 6)); }
     else if (t === 'b') { c.translate(x, y); for (const px of [.15, .85]) line(c, [[px, .8], [px, .05]], '#7a5130', .12); line(c, [[-.05, .3], [1.05, .3]], '#94663d', .09); line(c, [[-.05, .58], [1.05, .58]], '#94663d', .09); for (const px of [.15, .85]) dot(c, px, .03, .09, '#fff', .05); }

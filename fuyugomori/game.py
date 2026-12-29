@@ -78,7 +78,7 @@ class Command:
     """1 tick ぶんの操作。mx・my は動く向き（長さ 1 まで）"""
     mx: float = 0.0
     my: float = 0.0
-    act: str = ""             # work（作業）・ring（鐘）・attack（襲う）・change（狼になる／人に戻る。beast_form のときだけ）
+    act: str = ""             # work（作業）・ring（鐘。day_bell のときだけ）・attack（襲う）・change（狼になる／人に戻る。beast_form のときだけ）
     target: str = ""          # work なら支度の id（省略すると、その場でできるもの）
     say: str = ""             # 立ち話
 
@@ -101,13 +101,14 @@ class Player:
     form: str = "human"                    # human / to_beast / beast / to_human
     form_left: int = 0                     # 今の姿の残り tick
     cooldown: int = 0                      # 次に襲える（beast_form なら、狼になれる）までの tick
+    kills_today: int = 0
     trail: int = 0                         # この tick まで、雪に残る足跡が狼のものになる
     fed: bool = False                      # この変身でもう襲った
     stun: int = 0
     beast_id: str = ""                     # 狼の姿の間だけの、誰だか分からない番号
     # 目と耳
     seen: "Seen" = None                    # 今見えているもの
-    evidence: list[dict] = field(default_factory=list)   # 前の寄り合いのあとに見た亡骸・襲うところ・狼（あれば鐘を鳴らせる）
+    evidence: list[dict] = field(default_factory=list)   # 前の寄り合いのあとに見た亡骸・襲うところ・狼（day_bell なら、あれば鐘を鳴らせる）
     last_print: tuple[float, float] = (0.0, 0.0)
     last_talk: int = -10**9
 
@@ -305,7 +306,7 @@ class Game:
             p.seen = Seen()
             self._be_human(p)
             p.cooldown = round(self.cfg.first_cooldown_seconds * TPS) if p.is_wolf else 0
-            p.trail = 0
+            p.trail = p.kills_today = 0
         handed = self._hand_over() if self.cfg.inherit_chores else {}
         self.emit("dawn", alive=self.alive(), handed=handed)
         self._look()
@@ -502,16 +503,23 @@ class Game:
             return
         if p.form == "beast":
             self._turn_back(p)
-        elif p.form == "human" and p.cooldown == 0:
+        elif self.hungry(p):
             p.work = None
             p.form, p.form_left = "to_beast", max(1, round(self.cfg.change_seconds * TPS))
             self.emit("turning_beast", who=p.name, place=self.place(p), **self._xy(p))
             self.memories[p.name].on_beast()
 
+    def kills_left(self, p: Player) -> bool:
+        """今日、まだ襲える数が残っているか"""
+        return p.is_wolf and (self.cfg.kills_per_day == 0 or p.kills_today < self.cfg.kills_per_day)
+
+    def hungry(self, p: Player) -> bool:
+        """今すぐ襲いにかかれるか（beast_form なら、狼になれるか、狼の姿でまだ襲っていない）"""
+        return self.kills_left(p) and (p.form == "beast" and not p.fed or p.form == "human" and p.cooldown == 0)
+
     def prey(self, p: Player) -> Optional[str]:
         """今襲える相手（いちばん近い村人）"""
-        ready = p.form == "beast" and not p.fed if self.cfg.beast_form else p.is_wolf and p.cooldown == 0
-        if not ready or p.stun > 0:
+        if not self.hungry(p) or p.stun > 0 or (self.cfg.beast_form and p.form != "beast"):
             return None
         near = [(math.hypot(q.x - p.x, q.y - p.y), q.name) for q in self.villagers(alive=True)]
         near = [(d, n) for d, n in near if d <= self.cfg.attack_range
@@ -530,6 +538,7 @@ class Game:
             q.carry.stage, q.carry = "todo", None
         body = Body(victim, q.x, q.y, self.place(q), self.tick, p.name, item)
         self.bodies.append(body)
+        p.kills_today += 1
         p.stun, p.work = round(self.cfg.feed_seconds * TPS), None
         if self.cfg.beast_form:
             p.fed = True
@@ -552,7 +561,8 @@ class Game:
 
     # ── 鐘 ──
     def bell_near(self, p: Player) -> Optional[Spot]:
-        return next((b for b in self.village.bells if self.near(p, b)), None)
+        """手の届く鐘（昼に鳴らせるルールのときだけ）"""
+        return next((b for b in self.village.bells if self.near(p, b)), None) if self.cfg.day_bell else None
 
     def _start_ring(self, p: Player) -> None:
         bell = self.bell_near(p)

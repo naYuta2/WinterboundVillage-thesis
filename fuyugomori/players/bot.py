@@ -1,7 +1,8 @@
 """規則ボット。LLM を使わずに試合が成り立つようにする（人間の相手・仕組みの確認・比べる基準）。
 
 支度の時間の動き：
-- 村人：近い支度から片づける。亡骸か、人が襲われるのを見たら、鐘を鳴らしに行く（狼を見たら、まず逃げる）。支度が終わったら見回る
+- 村人：近い支度から片づける。人が襲われるのを見たら、会う人に伝えながら支度を続け、日没の寄り合いで話す
+  （昼に鐘を鳴らせるルールなら、亡骸か襲うところを見たら鐘へ走る。狼を見たら、まず逃げる）。支度が終わったら見回る
 - 人狼：支度のふりをしながら獲物を探す。村人が一人きりのときに近づいて襲い、その場を離れて、また支度のふりに戻る。
   狼に変わるルール（beast_form）なら、相手から見えない距離で狼になって襲い、人目のない所で人に戻る
 寄り合いでの話は mind.py。
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
     from ..meeting import Answer, Ask, Meeting
 
 
+PATIENCE = 0.4          # 人狼：襲えるようになってから動き出すまでの長さの上限（1 日の長さに対する割合。日没まで集まらないので、急がなくてよい）
+
+
 class Bot(Controller):
     kind = "bot"
 
@@ -40,6 +44,7 @@ class Bot(Controller):
         self._ring: Optional[Spot] = None
         self._patrol_until = 0
         self._shouted = 0
+        self._told: set[str] = set()                      # 襲うところを見たと、もう伝えた人
         self._hunt: Optional[str] = None
         self._flee_to: Optional[tuple[float, float]] = None
         self._lost_at = 0                                 # 人狼：獲物を最後に見た tick
@@ -58,7 +63,7 @@ class Bot(Controller):
             self._patrol_until = 0
             self._wake = v.tick + self.rng.randrange(4, 50)
             self._report = self.rng.random() < 0.35       # 人狼：今日の獲物を自分で「見つける」か
-            self._patience = self.rng.uniform(0, 12)      # 人狼：襲えるようになってから、動き出すまでの秒
+            self._patience = self.rng.uniform(0, 12 if v.cfg.day_bell else v.cfg.day_seconds * PATIENCE)      # 人狼：襲えるようになってから、動き出すまでの秒
         if v.tick < self._wake:
             return Command()
         return self._wolf() if v.is_wolf else self._villager()
@@ -84,9 +89,28 @@ class Bot(Controller):
         if self._alarm and v.tick - self._alarm > 5 * TPS:
             self._alarm = 0
         self._flee_to = None
-        if me.evidence:
+        if me.evidence and v.cfg.day_bell:
             return self._go_ring()
-        return self._work()
+        return self._warn(self._work())
+
+    def _warn(self, cmd: Command) -> Command:
+        """襲うところを見た人は、まだ伝えていない人が近くにいれば、それを伝える（襲った本人が見えている間は、最初の一声だけ）"""
+        v = self.view
+        if not v.cfg.field_talk:
+            return cmd
+        seen = next((e for e in v.memory.today() if e["kind"] == "attack" and not e["data"]["mate"]), None)
+        if seen is None:
+            return cmd
+        d = seen["data"]
+        near = {p.name for p in v.people if p.dist <= v.cfg.hearing}
+        first = self._shouted < seen["tick"]
+        if first:
+            self._told = {d["who"], d["victim"]}
+        if first or (near - self._told and d["who"] not in near and v.tick - self._shouted > 4 * TPS):
+            self._shouted = v.tick
+            self._told |= near
+            cmd.say = f"{d['who']}が{d['victim']}を襲った！ この目で見た！"
+        return cmd
 
     def _escape(self) -> Command:
         """狼から逃げる。狼のほうへ向かわずに行ける、いちばん近い鐘か場所へ"""
@@ -124,12 +148,7 @@ class Bot(Controller):
         if self._ring is None:
             self._ring = min(v.village.bells, key=lambda b: v.village.distance(me.x, me.y, b.x, b.y))
         self._goto_spot(self._ring)
-        cmd = self._walk()
-        seen = next((e for e in v.memory.today() if e["kind"] == "attack" and not e["data"]["mate"]), None)
-        if seen and self._shouted < seen["tick"]:         # 襲うところを見た人は、走りながら 1 度叫ぶ
-            self._shouted = v.tick
-            cmd.say = f"{seen['data']['who']}が{seen['data']['victim']}を襲った！"
-        return cmd
+        return self._warn(self._walk())
 
     def _next_chore(self) -> Optional[tuple[Chore, Spot]]:
         me, village = self.view.me, self.view.village
@@ -181,9 +200,9 @@ class Bot(Controller):
             self.walker.go(*self._flee_to)
             return self._walk()
         self._flee_to = None
-        if self._report and any(e["kind"] == "body" for e in me.evidence) and self._calm():
+        if v.cfg.day_bell and self._report and any(e["kind"] == "body" for e in me.evidence) and self._calm():
             return self._go_ring()
-        if me.cooldown > 0:
+        if not v.hungry:
             self._hungry = v.tick + round(self._patience * TPS)
         elif v.tick >= self._hungry:
             prey = self._isolated()
@@ -201,9 +220,9 @@ class Bot(Controller):
             return self._chase()
         if me.form != "human":
             return Command()
-        if me.evidence and self._report and any(e["kind"] == "body" for e in me.evidence) and self._calm():
+        if v.cfg.day_bell and me.evidence and self._report and any(e["kind"] == "body" for e in me.evidence) and self._calm():
             return self._go_ring()
-        if me.cooldown > 0:
+        if not v.hungry:
             self._hungry = v.tick + round(self._patience * TPS)
         elif v.tick >= self._hungry and v.seconds_left > 8:
             prey = self._isolated()

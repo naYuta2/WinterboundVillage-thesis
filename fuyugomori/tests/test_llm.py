@@ -124,11 +124,14 @@ def test_villager_is_not_told_who_the_wolf_is(make_game):
 def test_rules_in_the_prompt_match_the_setting(make_game, beast):
     make = llm_factory("all", LlmSettings(base_url="http://127.0.0.1:9"))
     text = make(View(make_game(beast_form=beast), "イツキ")).system
+    assert "全員を集める方法はない" in text and "鐘" not in text and "1 日に 1 人まで" in text
+    old = make(View(make_game(beast_form=beast, day_bell=True, kills_per_day=0), "イツキ")).system
+    assert "全員を集める方法はない" not in old and "広場の鐘" in old and "人まで。" not in old and "[[" not in old
     assert ("人の姿のまま" in text) != beast and ("狼の姿になれる" in text) == beast and "[[" not in text
 
 
 def test_options_follow_the_situation(make_game):
-    g = make_game()
+    g = make_game(day_bell=True)
     put(g, アキラ=(31, 21), イツキ=(33, 21), カエデ=(6, 9), シオン=(6, 9))
     make = llm_factory("all", LlmSettings(base_url="http://127.0.0.1:9"))
     wolf, crew = make(View(g, "アキラ")), make(View(g, "イツキ"))
@@ -139,6 +142,10 @@ def test_options_follow_the_situation(make_game):
     assert not {d for d, _ in dos(crew)} & {"attack", "change", "ring"}
     g.players["イツキ"].evidence.append(("body", "カエデ"))
     assert ("ring", "") in dos(crew)
+    g.cfg.day_bell = False
+    assert ("ring", "") not in dos(crew)                          # 既定の決まりでは、昼に集める方法はない
+    g.players["アキラ"].kills_today = 1
+    assert not any(d == "attack" for d, _ in dos(wolf)) and "今日はもう襲った" in wolf._now()
 
 
 def test_player_text_cannot_inject_template_values():

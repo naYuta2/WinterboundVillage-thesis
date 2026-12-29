@@ -24,7 +24,7 @@ from .record import _lie_text, frame
 from .session import Session
 from .village import SOLID, OPAQUE, Village
 
-OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "beast_form", "beast_anonymous",
+OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "day_bell", "kills_per_day", "beast_form", "beast_anonymous",
            "ledger", "reveal_role", "announce_body_place", "autopsy", "pawprints")
 REJOIN_SECONDS = 90
 ROLE_SECONDS = 9             # 試合の始めに、自分の役を読む間
@@ -350,7 +350,7 @@ class Room:
                 self._send(c.id, {"t": "kill", "victim": e["victim"], "you": c.seat == e["victim"], "mine": c.seat == e["killer"],
                                   "by": "" if g.cfg.beast_form and not god else e["killer"], "x": e["x"], "y": e["y"]})
             elif k in ("dawn", "meeting_open"):
-                self._send(c.id, {"t": k, "day": e["day"], **({"handed": e["handed"].get(c.seat, [])} if k == "dawn" else {})})
+                self._send(c.id, {"t": k, "day": e["day"], **({"handed": e["handed"].get(c.seat, [])} if k == "dawn" else {"reason": e["reason"]})})
 
     def _push(self, c: Client) -> None:
         s = self.session
@@ -405,7 +405,7 @@ class Room:
         return {
             "t": "snap", "k": g.tick, "day": g.day, "min": round(g.minutes(), 1), "left": round(g.seconds_left, 1), "place": g.place(p),
             "me": {"x": round(p.x, 3), "y": round(p.y, 3), "a": round(p.angle, 2), "form": p.form, "fl": round(p.form_left / 20, 1), "cd": round(p.cooldown / 20, 1),
-                   "fed": p.fed, "stun": p.stun > 0, "carry": p.carry.kind.item if p.carry else "", "mv": p.moving,
+                   "fed": p.fed, "full": p.is_wolf and not g.kills_left(p), "stun": p.stun > 0, "carry": p.carry.kind.item if p.carry else "", "mv": p.moving,
                    "work": [p.work.kind, round(p.work.done / p.work.need, 2)] if p.work else None, "ev": len(p.evidence)},
             "p": [[q.name, round(q.x, 2), round(q.y, 2), round(q.angle, 2), q.carrying, q.working, q.changing, int(q.moving)] for q in v.people],
             "w": [[b.id, round(b.x, 2), round(b.y, 2), round(g.players[n].angle, 2), b.name, int(g.players[n].moving)]

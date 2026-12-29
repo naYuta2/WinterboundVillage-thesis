@@ -8,6 +8,7 @@
     body    亡骸を見つけた      who, place, t, est（亡くなったころ。なければ None）
     beast   狼を見た（誰だか分からない）  place, t, toward
     attack  襲うところを見た    who（襲った人）, victim, place, t
+    relay   人から聞いた襲撃    who（襲った人）, victim, by（そう言っていた人）, t
     change  変身を見た          who, place, t
     paw     狼の足跡を見た      place, t
     sus     疑い                who, why
@@ -75,6 +76,8 @@ def phrase(c: dict, tone: str) -> str:
     if k == "attack":
         return p(f"{hm(c['t'])}、{c['place']}で{c['who']}が{c['victim']}を襲うのを、この目で見ました！", f"{hm(c['t'])}に{c['place']}で見たんだ、{c['who']}が{c['victim']}を襲うところを！",
                  f"人狼は{c['who']}だ。{hm(c['t'])}、{c['place']}で{c['who']}が{c['victim']}を襲うのを見た。")
+    if k == "relay":
+        return p(f"{c['by']}が、{c['who']}が{c['victim']}を襲ったと言っていました。", f"{c['by']}が言ってたんだ、{c['who']}が{c['victim']}を襲ったって。", f"{c['by']}から聞いた。{c['who']}が{c['victim']}を襲ったと言っていた。")
     if k == "paw":
         return p(f"{hm(c['t'])}、{c['place']}に狼の足跡がありました。", f"{c['place']}に狼の足跡があったよ。{hm(c['t'])}のこと。", f"{c['place']}に狼の足跡があった。{hm(c['t'])}だ。")
     if k == "sus":
@@ -179,7 +182,7 @@ def find_place(s: str, places: Iterable[str]) -> Optional[str]:
 def find_attack(s: str, names: Iterable[str]) -> tuple[str, str]:
     """「A が B を襲った」「B が A に殺された」から (襲った人, 襲われた人)。なければ ("", "")"""
     who = "|".join(map(re.escape, names))
-    m = re.search(rf"({who})(?:が|は).*?({who})(?:のこと)?を.{{0,8}}?(?:襲(?!わ)|殺(?!さ)|やっ|刺し)", s)
+    m = re.search(rf"({who})(?:が|は)(?:(?!(?:{who})(?:が|は)).)*?({who})(?:のこと)?を.{{0,8}}?(?:襲(?!わ)|殺(?!さ)|やっ|刺し)", s)
     if m and m[1] != m[2]:
         return m[1], m[2]
     m = re.search(rf"({who})(?:が|は).*?({who})に.{{0,8}}?(?:襲わ|殺さ|やられ)", s)
@@ -212,6 +215,9 @@ def parse(text: str, speaker: str, names: Iterable[str], places: Iterable[str], 
         if killer and eye:
             if killer != speaker:
                 c = dict(k="attack", who=killer, victim=victim, place=place, t=t)
+        elif killer and killer != speaker and not ask and re.search(r"(と|って)(言|聞)|聞いた|言ってた|言っていた", s):
+            by = next((n for n in [*who, named] if n not in (killer, victim)), "")      # 「シオンから聞いた。…」のように、前の文で言うこともある
+            c = dict(k="relay", who=killer, victim=victim, by=by, t=t)
         elif killer and killer != speaker and not no:      # 見たとは言っていない：疑い
             c, told = dict(k="sus", who=killer, why=""), (killer, victim)
         elif (who or named) and re.search(r"(狼|オオカミ)(の姿)?に(な|姿|変)|変身", s) and not no and not ask:

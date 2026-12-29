@@ -92,6 +92,14 @@ class View:
     def prey(self) -> Optional[str]:
         return self._g.prey(self.me)
 
+    @property
+    def hungry(self) -> bool:
+        return self._g.hungry(self.me)
+
+    @property
+    def kills_left(self) -> bool:
+        return self._g.kills_left(self.me)
+
     def bell_near(self):
         return self._g.bell_near(self.me)
 

@@ -1,5 +1,5 @@
 // 村の画面：カメラ、視野の闇、人や狼の動き、灯り、雪
-import { COLORS, drawVillager, drawWolf, drawBody, drawChanging, drawItem, drawBellBody, drawSheep, drawWaterwheel, flame, renderMap } from './art.js';
+import { drawVillager, drawWolf, drawBody, drawChanging, drawItem, drawBell, drawBellBody, drawLantern, drawSheep, drawWaterwheel, flame, renderMap } from './art.js';
 
 const TAU = Math.PI * 2;
 export const FONT = '"Zen Maru Gothic","Hiragino Maru Gothic ProN","BIZ UDPGothic","Yu Gothic UI","Noto Sans JP","IPAGothic",sans-serif';
@@ -144,11 +144,11 @@ export class Scene {
     // 奥から手前へ
     const list = [];
     for (const t of map.trees) if (t.x > x0 - 2 && t.x < x1 + 1 && t.y > y0 - 1 && t.y < y1 + 2) list.push([t.y + .85, () => this._tree(c, t)]);
-    for (const [n, x, y] of this.bodies) list.push([y - .2, () => drawBody(c, x, y, COLORS[n])]);
+    for (const [n, x, y] of this.bodies) list.push([y - .2, () => drawBody(c, x, y, n)]);
     for (const [n, e] of this.people) list.push([e.y, () => this._person(c, n, e)]);
     for (const e of this.beasts.values()) list.push([e.y, () => drawWolf(c, e.x, e.y, { angle: e.a, moving: e.mv, t: this.t })]);
     if (this.me) list.push([this.me.y + .001, () => this._self(c)]);
-    if (this.mode === 'title') for (const [n, x, y, a, item] of TITLE_CAST) list.push([y, () => drawVillager(c, x, y, { color: COLORS[n], angle: a, t: this.t, item, seed: x })]);
+    if (this.mode === 'title') for (const [n, x, y, a, item] of TITLE_CAST) list.push([y, () => drawVillager(c, x, y, { name: n, angle: a, t: this.t, item, seed: x })]);
     list.sort((a, b) => a[0] - b[0]);
     for (const [, f] of list) f();
     this._light(c, sx, sy, ex, ey);
@@ -169,12 +169,12 @@ export class Scene {
     c.globalAlpha = 1;
   }
   _person(c, n, e) {
-    const o = { color: COLORS[n], angle: e.a, moving: e.mv, t: this.t, item: e.carry, seed: e.seed };
+    const o = { name: n, angle: e.a, moving: e.mv, t: this.t, item: e.carry, seed: e.seed };
     if (e.changing) drawChanging(c, e.x, e.y, o, .6); else drawVillager(c, e.x, e.y + this._nudge(e.work), o);
   }
   _nudge(work) { return work ? Math.abs(Math.sin(this.t * 8)) * -.035 : 0; }
   _self(c) {
-    const m = this.me, o = { color: COLORS[m.name], angle: m.a ?? 1.57, moving: m.go || m.mv, t: this.t, item: m.carry };
+    const m = this.me, o = { name: m.name, angle: m.a ?? 1.57, moving: m.go || m.mv, t: this.t, item: m.carry };
     c.beginPath(); c.ellipse(m.x, m.y + .2, .36, .13, 0, 0, TAU); c.strokeStyle = 'rgba(255,214,110,.9)'; c.lineWidth = .035; c.stroke();
     if (m.form === 'beast') drawWolf(c, m.x, m.y, { angle: m.a, moving: m.go, t: this.t });
     else if (m.form !== 'human') drawChanging(c, m.x, m.y, o, .7);
@@ -200,7 +200,7 @@ export class Scene {
   _machines(c) {
     const s = this.world.spots, t = this.t, ww = s.waterwheel;
     if (ww) drawWaterwheel(c, Math.floor(ww.x) + 1.55, Math.floor(ww.y) + .4, t);
-    for (const b of this.world.bells) drawBellBody(c, Math.floor(b.x) + .5, Math.floor(b.y) + .5, this.ring ? Math.sin(t * 14) * .35 * this.ring : Math.sin(t * 1.1 + b.x) * .02);
+    for (const b of this.world.bells) if (!this.cfg?.day_bell) drawLantern(c, Math.floor(b.x) + .5, Math.floor(b.y) + .5, t); else { drawBell(c, Math.floor(b.x) + .5, Math.floor(b.y) + .5); drawBellBody(c, Math.floor(b.x) + .5, Math.floor(b.y) + .5, this.ring ? Math.sin(t * 14) * .35 * this.ring : Math.sin(t * 1.1 + b.x) * .02); }
     for (const [id, , , at, size] of LIGHTS) if (at && s[id]) flame(c, Math.floor(s[id].x) + .5 + at[0], Math.floor(s[id].y) + .5 + at[1], size, t + s[id].x);
     if (s.sheep) for (const [i, [x, y]] of SHEEP.entries()) drawSheep(c, x + Math.sin(t * .21 + i * 2) * .4, y + Math.cos(t * .17 + i) * .15, t + i);
   }
@@ -212,7 +212,7 @@ export class Scene {
     c.globalCompositeOperation = 'multiply'; c.fillStyle = `rgb(${col})`; c.fillRect(x, y, x1 - x, y1 - y);
     c.globalCompositeOperation = 'lighter';
     const dusk = 1 - (col[0] + col[1] + col[2]) / 765;
-    for (const [id, r, rgb] of LIGHTS) {
+    for (const [id, r, rgb] of this.cfg?.day_bell ? LIGHTS : [...LIGHTS, ...this.world.bells.map(b => [b.id, 2, '255,176,84'])]) {
       const s = this.world.spots[id];
       if (!s || s.x < x - r || s.x > x1 + r || s.y < y - r || s.y > y1 + r) continue;
       const R = r * (1 + Math.sin(this.t * 7 + s.x) * .03), g = c.createRadialGradient(s.x, s.y, 0, s.x, s.y, R);
@@ -289,7 +289,7 @@ export class Scene {
       c.font = `700 ${size}px ${FONT}`; c.lineWidth = 3.5; c.lineJoin = 'round'; c.strokeStyle = 'rgba(14,16,40,.85)'; c.strokeText(text, px, py - 3); c.fillStyle = color; c.fillText(text, px, py - 3);
     };
     const wolfish = n => this.roles[n] === 'wolf' || this.mates.includes(n);
-    if (this.world && this.me) for (const s of [...this.world.stations, ...this.world.bells])
+    if (this.world && this.me) for (const s of [...this.world.stations, ...(this.cfg?.day_bell ? this.world.bells : [])])
       if (near(s.x, s.y, this.me.x, this.me.y, 2.1)) { const [px, py] = this.toScreen(s.x, s.y + .72); c.font = `500 ${size - 1}px ${FONT}`; c.lineWidth = 3; c.strokeStyle = 'rgba(14,16,40,.75)'; c.strokeText(s.label, px, py); c.fillStyle = '#dfe3ff'; c.fillText(s.label, px, py); }
     if (z > 9) {
       for (const [n, x, y] of this.bodies) tag(x, y, n + 'の亡骸', '#ff9c93', .5);

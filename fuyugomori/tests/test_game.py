@@ -94,9 +94,9 @@ def test_wolf_attacks_in_human_form_at_once(make_game):
     assert p.form == "human" and p.cooldown == round(g.cfg.cooldown_seconds * 20)
     assert not any(e["kind"] in ("turning_beast", "beast") for e in g.events)
     put(g, カエデ=(p.x + .5, p.y))
-    run(g, 30, アキラ=dict(act="attack"))
-    assert g.players["カエデ"].alive                            # しばらくは、次の人を襲えない
     p.cooldown = 0
+    run(g, 30, アキラ=dict(act="attack"))
+    assert g.players["カエデ"].alive                            # 1 日に襲えるのは、人狼 1 人につき 1 人まで
     g.step({"アキラ": Command(act="change")})
     assert p.form == "human"                                   # 狼の姿には、ならない
 
@@ -159,7 +159,7 @@ def test_wolves_win_on_parity(make_game):
     for n in ("イツキ", "カエデ"):
         wolf = g.players["アキラ"]
         put(g, アキラ=PLAZA, **{n: (PLAZA[0] + .8, PLAZA[1])}, シオン=(6, 9))
-        wolf.cooldown = 0
+        wolf.cooldown = wolf.kills_today = 0
         g.step({"アキラ": Command(act="attack")})
         run(g, 25)
     assert (g.winner, g.win_reason) == ("wolf", "kill")          # 人狼 1・村人 1
@@ -181,8 +181,8 @@ def test_day_always_ends_in_a_meeting(make_game):
     assert g.phase == "meeting" and g.call["reason"] == "dusk" and g.clock() == "16:00"
 
 
-def test_bell_needs_evidence(make_game):
-    g = make_game()
+def test_bell_rule_needs_evidence(make_game):
+    g = make_game(day_bell=True)
     bell = g.village.bells[0]
     put(g, イツキ=g.village.beside(bell, 31, 21), アキラ=(6, 9), カエデ=(6, 9), シオン=(6, 9))
     run(g, 60, イツキ=dict(act="ring"))
@@ -190,6 +190,44 @@ def test_bell_needs_evidence(make_game):
     g.players["イツキ"].evidence.append(("body", "カエデ"))
     run(g, 60, イツキ=dict(act="ring"))
     assert g.phase == "meeting" and g.call["caller"] == "イツキ"
+
+
+def test_nothing_opens_a_meeting_before_dusk(make_game):
+    g = make_game(day_seconds=30)
+    put(g, イツキ=g.village.beside(g.village.bells[0], 31, 21), アキラ=(6, 9), カエデ=(6, 9), シオン=(6, 9))
+    g.players["イツキ"].evidence.append(("body", "カエデ"))
+    assert g.bell_near(g.players["イツキ"]) is None
+    run(g, 30 * 20 - 5, イツキ=dict(act="ring"))
+    assert g.phase == "day" and g.meeting_no == 0
+    run(g, 10)
+    assert g.phase == "meeting" and g.call["reason"] == "dusk"
+
+
+def test_each_wolf_has_its_own_kill_and_gets_it_back_next_morning(make_game):
+    names = ["アキラ", "イツキ", "カエデ", "シオン", "ツバサ", "ナギサ", "ヒナタ", "マコト"]
+    g = make_game(roles={n: "wolf" if n in ("アキラ", "イツキ") else "villager" for n in names}, day_seconds=30)
+    away = {n: (6, 9) for n in names[4:]}
+    put(g, アキラ=PLAZA, カエデ=(PLAZA[0] + 1, PLAZA[1]), イツキ=(6, 20), シオン=(7, 20), **away)
+    for w in ("アキラ", "イツキ"):
+        g.players[w].cooldown = 0
+    g.step({"アキラ": Command(act="attack"), "イツキ": Command(act="attack")})
+    assert not g.players["カエデ"].alive and not g.players["シオン"].alive
+    assert not any(g.hungry(g.players[w]) for w in ("アキラ", "イツキ"))
+    run(g, 30 * 20)
+    g.close_meeting(None)
+    g.players["アキラ"].cooldown = 0
+    assert g.day == 2 and g.hungry(g.players["アキラ"])
+
+
+@pytest.mark.parametrize("n", [0, 2])
+def test_more_kills_when_configured(make_game, n):
+    g = make_game(day_seconds=600, kills_per_day=n, cooldown_seconds=1)
+    strike(g)
+    p = g.players["アキラ"]
+    put(g, カエデ=(p.x + .5, p.y))
+    assert g.prey(p) is None                                   # 次に襲えるまでの間はある
+    run(g, 21)
+    assert g.prey(p) == "カエデ"
 
 
 def test_beast_is_anonymous_but_changing_is_not(make_game):
@@ -214,7 +252,7 @@ def test_chores_of_the_dead_are_inherited(make_game):
     g.close_meeting("イツキ")
     assert g.phase == "day" and g.progress()[1] == total
     left = [c for p in g.villagers(alive=True) for c in p.chores]
-    assert len(left) == total and sum(c.inherited_from == "イツキ" for c in left) == 5
+    assert len(left) == total and sum(c.inherited_from == "イツキ" for c in left) == g.cfg.chores
 
 
 def test_talk_reaches_only_nearby(make_game):

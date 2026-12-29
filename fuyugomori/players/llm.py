@@ -198,10 +198,10 @@ def parse_json(text: str) -> dict:
     return out
 
 
-def describe_map(v: Village, speed: float) -> str:
+def describe_map(v: Village, speed: float, bells: bool) -> str:
     rows = []
     for p in v.places:
-        spots = [s.label for s in v.stations.values() if s.place == p] + [s.label for s in v.bells if s.place == p]
+        spots = [s.label for s in v.stations.values() if s.place == p] + [s.label for s in v.bells if bells and s.place == p]
         near = "、".join(f"{q}（約{d / speed:.0f}秒）" for q, d in v.nearby_places(p)[:3])
         rows.append(f"- {p}：{'、'.join(spots) or '台はない'}。近いのは {near}")
     return "\n".join(rows)
@@ -226,8 +226,8 @@ class Llm(Controller):
         self.log: Optional[Path] = None
         self.count = {"llm_calls": 0, "llm_failures": 0, "llm_prompt_tokens": 0, "llm_completion_tokens": 0}
         cfg = view.cfg
-        base = {**cfg.to_dict(), "name": view.name, "mates": view.mates}
-        base["rules"] = prompts.render("rules", {**base, "map": describe_map(view.village, cfg.speed)})
+        base = {**cfg.to_dict(), "name": view.name, "mates": view.mates, "once": cfg.kills_per_day == 1}
+        base["rules"] = prompts.render("rules", {**base, "map": describe_map(view.village, cfg.speed, cfg.day_bell)})
         self.system = prompts.render("wolf" if view.is_wolf else "villager", base)
         self._job: Optional[Future] = None
         self._head: dict[str, Any] = {}        # 今の呼び出しの見出し（llm.jsonl の行になる）
@@ -334,7 +334,7 @@ class Llm(Controller):
         alarm = (tuple(sorted(b.id for b in v.beasts)), tuple(sorted(c.name for c in v.bodies)), tuple(sorted(p.name for p in v.people if p.changing)), len(me.evidence))
         if not v.is_wolf:
             return heard, alarm
-        hungry = me.form == "beast" or me.form == "human" and me.cooldown == 0
+        hungry = v.hungry
         return heard, alarm, me.form, hungry, me.fed, tuple(sorted(p.name for p in v.people)) if hungry else ()
 
     def _should_think(self) -> bool:
@@ -386,17 +386,17 @@ class Llm(Controller):
                 for _, c, s in sorted(todo, key=lambda x: x[0]):
                     t = v.village.stations[c.kind.dst]
                     out.append(("chore", c.kind.item, f"{s.place}の{s.label}で{c.kind.item}を用意し（{sec(s.x, s.y)}）、{t.place}の{t.label}に納める" + ("。ふりだけ" if c.fake else "")))
-            if me.evidence:
+            if me.evidence and cfg.day_bell:
                 b = min(v.village.bells, key=lambda b: v.village.distance(me.x, me.y, b.x, b.y))
                 out.append(("ring", "", f"いちばん近い鐘（{b.place}、{sec(b.x, b.y)}）を鳴らして、全員を集める"))
         if v.is_wolf and not cfg.beast_form:
-            if me.cooldown == 0:
+            if v.hungry:
                 out += [("attack", p.name, f"{p.name}に近づいて襲う（{p.dist:.1f} ユニット先）") for p in people if p.name not in v.mates]
         elif v.is_wolf:
             prey = [p for p in people if p.name not in v.mates]
             if me.form == "beast" and not me.fed:
                 out += [("attack", p.name, f"{p.name}を追いかけて襲う（{p.dist:.1f} ユニット先）") for p in prey]
-            elif me.form == "human" and me.cooldown == 0:
+            elif v.hungry:
                 out += [("attack", p.name, f"いま狼に変わって、{p.name}を追いかけて襲う（{p.dist:.1f} ユニット先）") for p in prey]
                 out.append(("change", "", "狼に変わる"))
             if me.form == "beast":
@@ -410,7 +410,7 @@ class Llm(Controller):
         v, me = self.view, self.view.me
         rows = [f"- {v.place}にいる。" + (f"手に{me.carry.kind.item}を持っている" if me.carry else "手には何も持っていない")]
         if v.is_wolf and not v.cfg.beast_form:
-            rows.append(f"- 次に襲えるまで、あと {me.cooldown / TPS:.0f} 秒" if me.cooldown else "- いつでも襲える")
+            rows.append("- いつでも襲える" if v.hungry else f"- 襲えるようになるまで、あと {me.cooldown / TPS:.0f} 秒" if v.kills_left else "- 今日はもう襲ったので、明日の朝まで襲えない")
         elif v.is_wolf:
             rows.append(f"- 狼の姿でいる（あと {me.form_left / TPS:.0f} 秒で人に戻る）" + ("。もう襲ったので、次に狼になるまで襲えない" if me.fed else "") if me.form == "beast" else
                         "- 人の姿でいる。" + (f"狼になれるまで、あと {me.cooldown / TPS:.0f} 秒" if me.cooldown else "いつでも狼になれる"))
@@ -424,7 +424,7 @@ class Llm(Controller):
         rows += [f"- {c.name}の亡骸が{c.place}にある" for c in v.bodies]
         if not (v.people or v.beasts):
             rows.append("- 近くには誰も見えない")
-        if me.evidence:
+        if me.evidence and v.cfg.day_bell:
             rows.append("- 亡骸か、人が襲われるところを見たので、鐘を鳴らせる" if not v.cfg.beast_form else "- 亡骸か狼を見たので、鐘を鳴らせる")
         return "\n".join(rows)
 
@@ -510,10 +510,10 @@ class Llm(Controller):
         if not v.is_wolf or me.fed:
             return None
         if not v.cfg.beast_form:
-            if me.cooldown > 0 or v.tick - p.tick > CHASE_SECONDS * TPS:      # 襲い終わったか、追いつけなかった
+            if not v.hungry or v.tick - p.tick > CHASE_SECONDS * TPS:      # 襲い終わったか、追いつけなかった
                 return None
         elif me.form == "human":
-            if me.cooldown > 0 or p.lost < 0:   # 狼の時間が尽きた
+            if not v.hungry or p.lost < 0:      # 狼の時間が尽きた
                 return None
             p.lost = v.tick + round(v.cfg.change_seconds * TPS)
             return Command(act="change")

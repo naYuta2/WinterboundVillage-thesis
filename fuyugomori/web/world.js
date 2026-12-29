@@ -9,7 +9,6 @@ export class World {
     this._opaque = map.terrain.map(r => [...r].map(c => opaque.has(c)));
     this.spots = Object.fromEntries([...map.stations, ...map.bells].map(s => [s.id, s]));
     this.spotAt = new Map([...map.stations, ...map.bells].map(s => [`${Math.floor(s.x)},${Math.floor(s.y)}`, s]));
-    this.bellIds = new Set(map.bells.map(b => b.id));
   }
   inside(x, y) { return x >= 0 && y >= 0 && x < this.w && y < this.h; }
   char(x, y) { return this.inside(x, y) ? this.terrain[y][x] : '#'; }
