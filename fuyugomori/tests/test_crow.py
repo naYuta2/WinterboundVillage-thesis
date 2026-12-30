@@ -21,7 +21,7 @@ AWAY = {n: (6, 9) for n in ("ツバサ", "ナギサ", "ヒナタ")}
 
 def fallen(make_game, **cfg):
     """イツキがアキラに襲われて、カラスになった試合。鳴く仕組みをすぐ確かめられるよう、その日から鳴ける設定にしてある"""
-    g = make_game(roles=ROLES, **{"day_seconds": 60, "caw_same_day": True, **cfg})
+    g = make_game(roles=ROLES, **{"day_seconds": 60, "caw_same_day": True, "crow_caw": True, "crow_mimic": True, **cfg})
     strike(g, **AWAY)
     return g
 
@@ -103,7 +103,22 @@ def test_meeting_hears_only_area_and_band(make_game):
     assert ev["caw_by"] == "イツキ" and ev["caw_mimic"] is False          # 正解には残る
 
 
-def test_by_default_the_dead_caw_only_from_the_next_morning(make_game):
+def test_the_experiment_rules_have_no_caws(make_game):
+    """既定（実験で使う決まり）では、カラスは支度を続けるだけ。鳴き声のことは、寄り合いにも、LLM に渡す文にも出ない"""
+    from fuyugomori.players.llm import LlmSettings, llm_factory
+    g = make_game(roles=ROLES, day_seconds=60)
+    strike(g, **AWAY)
+    p = g.players["イツキ"]
+    assert p.crow and not g.can_caw(p)
+    run(g, 100, イツキ=dict(act="caw"))
+    text = "\n".join(to_dusk(g).facts())
+    g.close_meeting("ヒナタ")
+    assert not g.can_caw(p) and not g.can_caw(g.players["ヒナタ"]) and not any(e["kind"] == "caw" for e in g.events)
+    rules = llm_factory("all", LlmSettings(base_url="http://127.0.0.1:9"))(View(g, "シオン")).system
+    assert "鳴" not in text and "鳴" not in rules and "カラスになって村に残る" in rules and "[[" not in rules
+
+
+def test_the_dead_caw_only_from_the_next_morning(make_game):
     assert make_config({}).caw_same_day is False
     g = fallen(make_game, caw_same_day=False)
     p = g.players["イツキ"]
@@ -119,7 +134,7 @@ def test_by_default_the_dead_caw_only_from_the_next_morning(make_game):
 
 
 def test_silence_is_announced_the_same_way_with_or_without_a_crow(make_game):
-    g = make_game(roles=ROLES, day_seconds=20, caw_same_day=True)
+    g = make_game(roles=ROLES, day_seconds=20, caw_same_day=True, crow_caw=True)
     assert "カラス：今日は鳴かなかった" in to_dusk(g).facts()
     assert "カラス：今日は鳴かなかった" in to_dusk(fallen(make_game, day_seconds=20)).facts()
 
@@ -197,7 +212,7 @@ def test_bands_left_shrink_through_the_day(make_game):
 def test_bot_games_use_crows_and_record_them(tmp_path):
     caws = mimics = 0
     for seed in range(4):
-        s = Session(make_config({}), seed=seed, run_dir=tmp_path / str(seed) if seed == 0 else None)
+        s = Session(make_config({"crow_caw": True, "crow_mimic": True}), seed=seed, run_dir=tmp_path / str(seed) if seed == 0 else None)
         r = s.run()
         caws, mimics = caws + r["caws"], mimics + r["mimics"]
         assert r["chores_by_crows"] == sum(d["crow"] for d in s.game.deliveries)
@@ -216,7 +231,7 @@ def test_llm_crow_is_asked_only_where_to_caw(tmp_path):
     seen = []
     with FakeLlm() as f:
         for seed in range(1, 4):
-            s = play(f.url, tmp_path / str(seed), seed=seed, players=6, day_seconds=60, max_days=3)
+            s = play(f.url, tmp_path / str(seed), seed=seed, players=6, day_seconds=60, max_days=3, crow_caw=True)
             s.run()
             log = calls(tmp_path / str(seed))
             for n, rows in log.items():
@@ -250,7 +265,7 @@ def test_llm_mimic_prompt_states_the_rule_and_does_not_teach_lying(make_game):
 
 
 def test_dead_player_becomes_a_crow_and_sees_no_roles(table):                  # noqa: F811
-    t = table(day_seconds=60, players=5, wolves=1, caw_same_day=True)
+    t = table(day_seconds=60, players=5, wolves=1, caw_same_day=True, crow_caw=True)
     a = t.join(name="アキラ", role="villager")
     t.send(a, "start")
     t.run(9.1)
@@ -272,7 +287,7 @@ def test_dead_player_becomes_a_crow_and_sees_no_roles(table):                  #
 
 
 def test_the_screen_says_when_the_crow_can_caw(table):                          # noqa: F811
-    t = table(day_seconds=30, players=5, wolves=1, first_cooldown_seconds=25)
+    t = table(day_seconds=30, players=5, wolves=1, first_cooldown_seconds=25, crow_caw=True)
     a = t.join(name="アキラ", role="villager")
     t.send(a, "start")
     t.run(9.1)

@@ -59,7 +59,7 @@ const on = {
     if (app.screen !== 'play') show('play');
     if (!app.snap || app.snap.day !== s.day) newDay(s.day);
     app.snap = s; scene.snap(s, app.seat); app.clock(s.day, s.min, s.left);
-    $('place').textContent = s.me.crow ? `${s.place}・${areaOf(s.place)}` : s.place;
+    $('place').textContent = s.me.crow && app.game.config.crow_caw ? `${s.place}・${areaOf(s.place)}` : s.place;
     if (!!s.me.crow !== app.crow) becomeCrow(s);
     if (app.crow && !!s.me.auto !== app.auto) { app.auto = !!s.me.auto; if (app.auto && app.game.role !== 'wolf') toast('手が止まっているので、支度を自動で進めます。動かせば、すぐ自分で操作できます', false, 5000); }
     if (s.me.ev > seenEvidence && app.game.role !== 'wolf' && performance.now() - sawKill > 1000) { toast(`${s.b.length ? '亡骸を見つけた' : '狼を見た'}。${later()}`, true, 5200); }
@@ -144,7 +144,7 @@ app.clock = (day, min, left) => {
 };
 function renderChores() {
   const w = app.game.role === 'wolf', K = app.info.chores, S = app.world.spots;
-  if (app.crow && w) { $('chores').replaceChildren(el('h2', {}, 'カラス'), el('p', { class: 'quiet' }, '追放された人狼は、支度をしない。鳴きまねで、村を惑わせることができる。')); return; }
+  if (app.crow && w) { $('chores').replaceChildren(el('h2', {}, 'カラス'), el('p', { class: 'quiet' }, `追放された人狼は、支度をしない。${app.snap?.me.voice ? '鳴きまねで、村を惑わせることができる。' : '村の様子を、空から見ていられる。'}`)); return; }
   $('chores').replaceChildren(el('h2', {}, el('span', {}, w ? '支度（ふり）' : '支度'), app.progress && el('span', {}, `村全体 ${app.progress[0]}／${app.progress[1]}`)),
     app.progress && el('div', { class: 'bar', title: '前の寄り合いで知らされた、村全体の進み' }, el('i', { style: `width:${app.progress[0] / app.progress[1] * 100}%` })),
     ...[...app.chores].sort((a, b) => ORDER[a.stage] - ORDER[b.stage]).map(c => { const k = K[c.item], a = S[k.src], b = S[k.dst];
