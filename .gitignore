@@ -12,3 +12,4 @@ runs_fuyugomori/
 /site/
 /package/
 pyodide-*.tgz
+lies_out/

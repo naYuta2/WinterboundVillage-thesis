@@ -19,7 +19,7 @@ NEEDED = ("pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "pyodide-lock.json
 STDLIB = "python_stdlib.zip"            # 標準ライブラリ。zip を配れない置き場所があるので、中のテキストを stdlib.json に並べて渡す
 UNUSED = {"unittest", "_pyrepl", "multiprocessing", "wsgiref", "xml", "xmlrpc", "ctypes", "pydoc.py", "doctest.py", "pickletools.py", "turtle.py", "__phello__"}
 CODECS = {"__init__.py", "aliases.py", "ascii.py", "latin_1.py", "utf_8.py", "idna.py", "raw_unicode_escape.py", "unicode_escape.py"}
-LEFT_OUT = {"cli.py", "__main__.py", "server.py", "standalone.py", "llm.py"}
+LEFT_OUT = {"cli.py", "__main__.py", "server.py", "standalone.py", "llm.py", "lies.py"}
 SEARCH = ('<meta name="claude:search" content="冬ごもりの村：雪に閉ざされる村で冬支度をしながら、人のふりをした人狼を探す 2D の人狼ゲーム（正体隠匿ゲーム、werewolf / social deduction game）。'
           'ボットを相手に村人か人狼で遊ぶか、観戦する。夜の雪景色を見下ろす画面で、見える範囲だけが灯りに照らされる。">')
 

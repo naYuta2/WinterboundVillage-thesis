@@ -5,8 +5,9 @@
     python3 -m fuyugomori run -n 20            画面なしで、ボットだけの試合を 20 回
     python3 -m fuyugomori run --llm all        画面なしで、全員 LLM の試合を 1 回
     python3 -m fuyugomori show <記録のフォルダ>  試合の正解（truth.md）を表示
+    python3 -m fuyugomori lies <記録のフォルダ>  寄り合いの発言を、本人の記録と照らして嘘を判定する（lies.py）
 
-どのコマンドも --config 条件.json と --set 名前=値 で設定を変えられる（設定は config.py）。
+play と run は --config 条件.json と --set 名前=値 で設定を変えられる（設定は config.py）。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Optional
 
+from . import lies
 from .config import Config, load_config
 
 DEFAULT_RUNS = Path("runs_fuyugomori")
@@ -174,6 +176,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     s = sub.add_parser("show", help="試合の正解を表示する")
     s.add_argument("run", type=Path)
     s.set_defaults(func=cmd_show)
+    j = sub.add_parser("lies", help="寄り合いの発言の嘘を判定する")
+    lies.add_arguments(j)
+    j.set_defaults(func=lies.main)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
         argv.insert(0, "play")                          # コマンドを書かなければ、遊ぶ

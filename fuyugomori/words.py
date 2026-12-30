@@ -165,7 +165,7 @@ PLACE_ALIASES = {
     "羊": "牧舎", "牧場": "牧舎", "倉": "食料庫", "蔵": "食料庫", "井戸": "広場", "社": "祠", "鍛冶": "鍛冶場", "見張り": "見張り台", "囲炉裏": "集会所",
 }
 _TIME = re.compile(r"(\d{1,2})\s*(?:時\s*(?:(\d{1,2})\s*分|(半))?|[:：]\s*(\d{2}))")
-_WORDS = {"朝": 8 * 60 + 30, "昼前": 11 * 60, "昼": 12 * 60, "夕方": 15 * 60, "日暮れ": 15 * 60 + 40}
+_WORDS = {"朝いちばん": 8 * 60 + 10, "朝一番": 8 * 60 + 10, "朝": 8 * 60 + 30, "昼前": 11 * 60, "昼": 12 * 60, "夕方": 15 * 60, "日暮れ": 15 * 60 + 40}
 
 
 def find_time(s: str) -> Optional[int]:
@@ -195,23 +195,34 @@ def find_attack(s: str, names: Iterable[str]) -> tuple[str, str]:
     return (m[2], m[1]) if m and m[1] != m[2] else ("", "")
 
 
+def unseen(s: str) -> bool:
+    """「見ていない」「会いませんでした」"""
+    return bool(re.search(r"(見|会|すれ違)[^、。]{0,6}(ない|なかった|ません)", s))
+
+
 def parse(text: str, speaker: str, names: Iterable[str], places: Iterable[str], items: Iterable[str]) -> list[dict]:
     """1 文ずつ、いちばん合う種類に当てはめる。読み取れない文は捨てる"""
     places, items = list(places), list(items)
     out: list[dict] = []
     t: Optional[int] = None
     told = ("", "")                                        # 前の文で「A が B を襲った」と言った (A, B)
+    saw = False                                            # 前の文が「○○を見た」だった
     named = ""                                             # 前の文で名前が出た人（「人狼は○○だ。狼に変わるのを見た」のように、続けて話すとき）
     for s in re.split(r"(?<=[。！？!?\n])", text):
         s = s.strip()
         if not s:
             continue
         t = find_time(s) or t
-        who = [n for n in names if n in s and n != speaker]
-        place = find_place(s, places)
-        item = next((i for i in items if i in s), None)
+        who = sorted((n for n in names if n in s and n != speaker), key=s.index)      # 文に出てくる順
+        cut = re.search(r"(と言|って言|って話)[^、。]*?(が|けど|のに)、?|(じゃ|では)なく(て)?、?", s)      # 「広場にいたと言いましたが、桟橋で見ました」：話し手が見たのは後ろのほう
+        place = cut and find_place(s[cut.end():], places) or find_place(s, places)
+        rest = re.sub("|".join(map(re.escape, sorted([*places, *PLACE_ALIASES], key=len, reverse=True))), "", s)      # 「水車小屋」の「水」を、品と取り違えない
+        item = next((i for i in items if i in rest), None)
         ask = bool(re.search(r"[?？]|どこ|何して|教えて", s))
         no = bool(re.search(r"(じゃ|では)(ない|ありません)(?!の?か|の?[?？])|怪しくない|疑って(い)?ない|違う(と思|よ|。|だろ)|無実|信じ", s))
+        if saw and not who and find_time(s) is None and not re.search(r"わたし|私|自分|おれ|俺|僕|ぼく", s) and re.search(r"(作業|用意)して|運んで|持って", s):
+            continue                                       # 「広場でカエデを見た。水を運んでいた」：見た相手の様子
+        saw = False
         c: Optional[dict] = None
         killer, victim = find_attack(s, names)
         eye = re.search(r"見た|見ま|見て|見ちゃ|目撃|この目|目の前", s) and not no and not ask
@@ -232,11 +243,15 @@ def parse(text: str, speaker: str, names: Iterable[str], places: Iterable[str], 
             c = dict(k="trust", who=who[0])
         elif who and ask:
             c = dict(k="ask", who=who[0], t=t)
+        elif len(who) > 1 and place and re.search(rf"倒れて(い)?た.*{re.escape(who[1])}(を見|が(い|見)|と会)", s):      # 「A が倒れていた広場で B を見た」
+            c = dict(k="saw", who=who[1], place=place, t=t, doing="")
         elif who and re.search(r"亡骸|死体|遺体|倒れ|死んで", s) and re.search(r"見つけ|発見|あった|倒れ", s):
             c = dict(k="body", who=who[0], place=place, t=t, est=None)
         elif who and re.search(r"怪しい|疑|人狼(だ|で|かも|っぽ|な)|嘘|黒|追放|入れ(る|よう|ます)|投票", s):
             c = dict(k="sus", who=who[0], why="")
-        elif who and re.search(r"見た|見ま|見かけ|会っ|会い|すれ違|いた|いました|一緒", s):
+        elif who and unseen(s):                            # 見ていないという話
+            c = None
+        elif who and re.search(r"見た|見ま|見て|見かけ|会っ|会い|すれ違|いた|いました|いただろ|一緒", s):
             out += [dict(k="saw", who=n, place=place, t=t, doing="") for n in who[1:] if place]
             c = dict(k="saw", who=who[0], place=place, t=t, doing="") if place else None
         elif not who and re.search(r"(狼|オオカミ).*(見|いた|いました)", s) and "足跡" not in s:
@@ -249,5 +264,6 @@ def parse(text: str, speaker: str, names: Iterable[str], places: Iterable[str], 
             c = dict(k="at", place=place, t0=t, t1=t) if t is not None else None
         if c:
             out.append(c)
+            saw = c["k"] == "saw"
         named = who[0] if who else ""
     return out

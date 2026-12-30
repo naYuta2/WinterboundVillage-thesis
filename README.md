@@ -50,11 +50,17 @@ python3 -m fuyugomori run --llm all --set ledger=false --set discussion_rounds=3
 
 記録は `runs_fuyugomori/` にできます。本人が知りえたこと（`agents/`）と、起きたことの正解（`system/`）が分かれています。画面の「記録を見る」で再生できます。
 
+**嘘を判定する**（発言を、話し手本人の記録と照らし合わせます。LLM の試合では API キーが要ります）
+
+```bash
+python3 -m fuyugomori lies runs_fuyugomori/<試合のフォルダ>
+```
+
 > 本物の LLM では、まだ試合を回していません（偽のサーバーで流れだけを確かめました）。最初は 1 試合だけ回して、料金と `llm_failures` を見てください。
 
 ## くわしく
 
-- [docs/fuyugomori.md](docs/fuyugomori.md)：ルール、すべての設定、勝率の扱い、記録の形、LLM の使い方、コードの地図
+- [docs/fuyugomori.md](docs/fuyugomori.md)：ルール、すべての設定、勝率の扱い、記録の形、嘘の判定、LLM の使い方、コードの地図
 - [fuyugomori/prompts/](fuyugomori/prompts/README.md)：LLM に渡す文。**人狼の文に、嘘のつき方は書いていません**
 
 ## テスト

@@ -45,6 +45,8 @@ class FakeLlm(ThreadingHTTPServer):
 
     def reply(self, body: dict) -> dict:
         user = next(m["content"] for m in body["messages"] if m["role"] == "user")
+        if '{"claims": [' in body["messages"][0]["content"]:            # 嘘の判定（lies.py）の、主張の切り出し
+            return {"claims": [{"kind": "other", "source": "self", "span": "偽の主張"}]}
         if "# 次にできること" in user:
             options = re.findall(r'^- do: "(\w+)"(?:, target: "([^"]+)")?', user.split("# 次にできること")[1], re.M)
             best = [o for o in options if o[0] in ("attack", "ring")] or [o for o in options if o[0] == "chore"][:1] or options

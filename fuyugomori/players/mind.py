@@ -451,8 +451,8 @@ class Mind:
 
     def _where_at(self, t: float) -> list[dict]:
         out = [dict(k="at", place=self.m.where(self.v.tick_at(t)), t0=t, t1=t)]
-        near = [e for e in self.m.today() if e["kind"] == "seen" and abs(self.v.minutes_at(e["tick"]) - t) <= 20]
-        out += [dict(k="saw", who=e["data"]["who"], place=e["data"]["path"][0][1], t=self.v.minutes_at(e["tick"]), doing="") for e in near[:1]]
+        near = sorted((max(a - t, t - b, 0.0), n, a, b, p) for n in self.sus for a, b, p in self.sightings(n, t - 20, t + 20))      # 前から見えていた人も数える
+        out += [dict(k="saw", who=n, place=p, t=min(max(t, a), b), doing="") for _, n, a, b, p in near[:1]]
         return out if near else out + [dict(k="alone")]
 
     def defense(self) -> Speech:
