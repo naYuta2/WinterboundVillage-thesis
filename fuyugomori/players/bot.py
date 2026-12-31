@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections import Counter
 from typing import TYPE_CHECKING, Optional
 
 from ..config import TPS
@@ -378,7 +379,10 @@ class Bot(Controller):
             did[item] = did.get(item, 0) + 1
         if isinstance(self.mind, WolfMind):
             self.mind.pretended = claimed
-        return Report(did, self.mind.testimony())
+        said = self.mind.testimony()
+        if claimed:                                      # 判定の答え合わせのための印（記録にだけ残る）
+            said.private = {**said.private, "over": dict(Counter(x for x, _ in claimed))}
+        return Report(did, said)
 
     def poll(self) -> tuple[bool, "Answer"]:
         if self._answer is None:

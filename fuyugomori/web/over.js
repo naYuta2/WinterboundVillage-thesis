@@ -23,7 +23,7 @@ export function renderOver(app, r) {
 
 // 申告の答え合わせ：申告した数と、本当に納めた数。朝の分担の決まり方も添える
 function reports(app, r, role) {
-  const text = n => Object.entries(n).map(([x, k]) => `${x} ${k}`).join('、') || 'なし', off = x => [...new Set([...Object.keys(x.did), ...Object.keys(x.actual)])].some(i => (x.did[i] || 0) !== (x.actual[i] || 0));
+  const text = n => !n ? '申告なし' : Object.entries(n).map(([x, k]) => `${x} ${k}`).join('、') || 'なし', off = x => x.did && [...new Set([...Object.keys(x.did), ...Object.keys(x.actual)])].some(i => (x.did[i] || 0) !== (x.actual[i] || 0));
   const days = [...new Set(r.reports.map(x => x.day))], wrong = r.reports.filter(off).length;
   return el('section', {}, el('h3', {}, '申告の答え合わせ'), el('p', { class: 'quiet' }, `本当の数と違う申告は、${r.reports.length} 件のうち ${wrong} 件。`),
     days.map((d, i) => el('details', { open: i === days.length - 1 }, el('summary', {}, `${d}日目${r.councils?.find(c => c.day === d) ? `　${lotName(r.councils.find(c => c.day === d).text)}` : ''}`),

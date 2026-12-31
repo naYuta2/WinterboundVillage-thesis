@@ -17,7 +17,7 @@ export function eventText(e) {
     case 'allot': return [e.how === 'draft' ? '分担は、くじの表のままに決まった' : `${HOW[e.how] || ''}${(e.by || []).join('・') || 'くじの表'}${e.by?.length ? 'の案' : ''}に決まった`];
     case 'filled': return [`${e.item}がそろった`];
     case 'discard': return [`${e.who}が${e.item}を破棄した${names(e.witnesses, '見ていた人')}`, 1];
-    case 'report': { const off = amount(e.did) !== amount(e.actual); return [`${e.who}の申告：${amount(e.did)}${off ? `（本当は ${amount(e.actual)}）` : ''}`, off]; }
+    case 'report': { const off = e.did && ['' + amount(e.did), '' + amount(e.actual)].map(t => t.split('、').sort().join()).reduce((a, b) => a !== b); return [`${e.who}の申告：${e.did ? amount(e.did) : '申告なし'}${off ? `（本当は ${amount(e.actual)}）` : ''}`, off]; }
     case 'turning_beast': return [`${e.who}が${e.place}で狼に変わりはじめた`, 1];
     case 'human': return [`${e.who}が人の姿に戻った${names(e.witnesses, '見ていた人')}`, 1];
     case 'kill': return [`${e.killer}が${e.place}で${e.victim}を襲った${names(e.witnesses, '見ていた人')}`, 1];

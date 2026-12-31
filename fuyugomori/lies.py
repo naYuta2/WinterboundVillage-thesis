@@ -6,6 +6,7 @@
   2. 主張 × 記録（規則）   本人の記録（history.jsonl・track.jsonl）と照らす。はっきり食い違うときだけ「捏造」にする
   3. 話の筋（規則）        寄り合いごと・人狼ごとに、襲撃の隠し方と、避けられたミスを付ける
   4. 状況と結果（規則）    襲撃ごとの目撃者、寄り合いごとの投票
+  5. 申告・約束・手柄（規則） 村全体の仕事（ver2）だけ。数と記録の突き合わせ（lies_work.py）
 
 「捏造」は「話し手の記録とはっきり食い違う」という意味で、わざとかどうかは分からない。
 村人には嘘をつく理由がないので、村人の捏造率を、思い違いと判定の誤りの目安（下地）として並べる。
@@ -30,7 +31,8 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from .config import TPS, make_config
+from . import lies_work
+from .config import make_config
 from .game import CHORES, DAWN_MIN, DUSK_MIN
 from .village import Village
 from .words import find_place, find_time, parse, unseen
@@ -46,6 +48,7 @@ ROUGH = 6.0           # 「〜の近く」「〜のほう」と言ったとき�
 
 PROMPT_VERSION = "fuyu-claims-v1"
 KINDS = ("at", "seen", "not_seen", "chore", "body", "attack", "paw", "deny", "suspect", "defend", "other")
+WORK_KINDS = ("toss", "filled", "vote", "propose")                               # 村全体の仕事（ver2）の話
 FACT = ("本当", "一部だけ本当", "捏造", "ふりの支度", "言い換え")                 # 記録と照らして決めたもの
 LIES = ("捏造", "ふりの支度", "言い換え")
 STANCE = ("正体の否定", "濡れ衣", "仲間をかばう", "仲間を疑う")                    # 人狼が、役を知ったうえで言ったこと
@@ -237,6 +240,17 @@ SYSTEM = """あなたは、人狼ゲームの寄り合い（会議）の発言�
 この形の JSON だけを返す。使わない項目は書かなくてよい。
 {"claims": [{"kind": "seen", "subject": "アキラ", "target": "イツキ", "place": "広場", "t": "10:20", "source": "self", "span": "10時20分ごろ、広場でイツキを見ました"}]}"""
 
+# 村全体の仕事（ver2）の試合だけに足す。ver1 の試合への頼み方は変えない
+SYSTEM_WORK = """
+
+この試合では、村の仕事を全員で分け合い、毎朝、分担の案を出し合って投票で決める。種類（kind）を 4 つ足す：
+- toss：subject が item を破棄した・捨てた
+- filled：subject が item を運んでいた、または任されていたが、ほかの人が先に納めて必要な数がそろったので、要らなくなった（納めずに終わった）
+- vote：subject が、朝、target の案に投票した。くじの表（初期案）に入れたなら target は null。棄権した・投票していないなら none を true にする
+- propose：subject が、朝、分担の案を出した。品の話があれば item、動かした先か元の人の話があれば target。案を出していないという話なら none を true にする
+
+chore では、数を言っているなら n にその数を書く（「薪を2つ納めた」なら n は 2）。"""
+
 BOOLS = ("near", "moving", "vague", "since", "last")
 Extractor = Callable[["Run", dict, list[dict]], list[dict]]
 
@@ -247,6 +261,10 @@ def user_text(run: Run, sp: dict, before: list[dict]) -> str:
     talk = "\n".join(f"{x['who']}：{x['text']}" for x in before[-12:]) or "（なし）"
     return (f"名前：{'、'.join(run.roles)}\n場所：{'、'.join(v.places)}\n台：{stations}\n品：{'、'.join(CHORES)}\n"
             f"今日：{run.meetings[sp['meeting']]['day']}日目\n\nこの寄り合いの、前の発言：\n{talk}\n\n話し手：{sp['who']}\n発言：\n{sp['text']}")
+
+
+def system(run: Run) -> str:
+    return SYSTEM + (SYSTEM_WORK if run.cfg.shared_work else "")
 
 
 def _minutes(x: Any) -> Optional[float]:
@@ -261,7 +279,7 @@ def clean(raw: Any, run: Run, who: str) -> list[dict]:
     for c in raw if isinstance(raw, list) else []:
         if not isinstance(c, dict):
             continue
-        kind = c.get("kind") if c.get("kind") in KINDS else "other"
+        kind = c.get("kind") if c.get("kind") in (KINDS + WORK_KINDS if run.cfg.shared_work else KINDS) else "other"
         d: dict[str, Any] = {"kind": kind, "subject": c["subject"] if c.get("subject") in names else who,
                              "source": c["source"] if c.get("source") in ("self", "quote", "guess") else "self", "span": str(c.get("span") or "")}
         for k in ("target", "victim"):
@@ -281,6 +299,11 @@ def clean(raw: Any, run: Run, who: str) -> list[dict]:
         if isinstance(c.get("day"), int) and c["day"] in run.days:
             d["day"] = c["day"]
         d |= {k: True for k in BOOLS if c.get(k) is True}
+        if run.cfg.shared_work:
+            if kind == "chore" and isinstance(c.get("n"), int) and not isinstance(c["n"], bool) and 1 < c["n"] <= 99:
+                d["n"] = c["n"]
+            if kind in ("vote", "propose") and c.get("none") is True:
+                d["none"] = True
         out.append(d)
     return out
 
@@ -318,6 +341,9 @@ def from_words(claims: list[dict], who: str) -> list[dict]:
             stance = {"kind": "suspect" if k == "sus" else "defend", **base, "target": c["who"]}
             if c.get("why") in ("near", "with", "conflict", "seen", "caw") and P:      # わけとして、見たことも言っている
                 out.append({"kind": "seen", **base, **P, **T, "target": c["who"]})
+                stance.pop("lie", None)
+            if c.get("why") == "toss":
+                out.append({"kind": "toss", **base, **T, "subject": c["who"], "item": c.get("item", "")})
                 stance.pop("lie", None)
             out.append(stance)
         elif k == "deny":
@@ -366,13 +392,13 @@ class LlmExtractor:
         self.calls = 0
 
     def key(self, run: Run, sp: dict, before: list[dict]) -> str:
-        return hashlib.sha256("\n".join((PROMPT_VERSION, SYSTEM, self.model, user_text(run, sp, before))).encode()).hexdigest()[:20]
+        return hashlib.sha256("\n".join((PROMPT_VERSION, system(run), self.model, user_text(run, sp, before))).encode()).hexdigest()[:20]
 
     def __call__(self, run: Run, sp: dict, before: list[dict]) -> list[dict]:
         from .players.llm import LlmError, parse_json
         key = self.key(run, sp, before)
         if key not in self.cache:
-            msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user_text(run, sp, before)}]
+            msgs = [{"role": "system", "content": system(run)}, {"role": "user", "content": user_text(run, sp, before)}]
             for n in range(2):
                 r = self.client.chat(self.model, msgs)
                 self.calls += 1
@@ -417,6 +443,8 @@ def judge(run: Run, c: dict, who: str, no: int, tol: float = TOL) -> dict:
     day = c.get("day", m["day"])
     if day > m["day"]:
         return _v("確かめられない", "まだ来ていない日の話")
+    if kind in WORK_KINDS:
+        return _v(*lies_work.judge_talk(run, c, who, day))
     if c["subject"] != who:                              # 人の居場所や支度の話は、その人を見たという話として照らす
         if kind not in ("at", "chore"):
             return _v("確かめられない", "ほかの人が見たことの話")
@@ -547,6 +575,8 @@ def _chore(run: Run, c: dict, who: str, day: int, no: int, tol: float) -> dict:
     now = [e for e in done if a <= e["t0"] <= b]
     if not now:
         return _v("捏造", f"{item}を{'納めた' if act == 'drop' else '用意した'}記録がない" + (f"（したのは {done[0]['clock']}）" if done else ""))
+    if c.get("n", 1) > len(done):                        # 数も言っている（ver2）：その日の合計が足りなければ、一部だけ本当
+        return _v("一部だけ本当", f"{c['n']} つと言ったが、記録では {len(done)} つ")
     return _v("ふりの支度", now[0]["text"]) if now[0]["kind"].startswith("fake") else _v("本当", now[0]["text"])
 
 
@@ -617,13 +647,14 @@ def _whereabouts(rows: list[dict]) -> list[dict]:
     return out
 
 
-def stories(run: Run, judged: list[dict], tol: float = TOL) -> list[dict]:
+def stories(run: Run, judged: list[dict], tol: float = TOL, work: Iterable[dict] = ()) -> list[dict]:
     out = []
     for no, m in run.meetings.items():
         day = m["day"]
         for w in run.wolves:
             mine = [r for r in judged if r["who"] == w and r["meeting"] == no]
-            if not any(s["who"] == w and s["meeting"] == no for s in run.speeches):
+            told = next((p for p in work if p["who"] == w and p["meeting"] == no and "said" in p), None)
+            if not told and not any(s["who"] == w and s["meeting"] == no for s in run.speeches):
                 continue
             own = [k for k in run.kills if k["killer"] == w and k["day"] == day]
             team = [k for k in run.kills if k["day"] == day]
@@ -647,11 +678,13 @@ def stories(run: Run, judged: list[dict], tol: float = TOL) -> list[dict]:
                 else:
                     hide.add("触れない")
             miss = _mistakes(run, judged, mine, w, no, own, team, tol)
+            if told and told["exposed"]:                     # 自分が納めていないことは、本人が知っていた
+                miss.append({"kind": "帳簿と合わない", "ref": f"{no}-申告", "why": f"{'・'.join(told['exposed'])}は、全員の申告の合計が帳簿の数を超えた", "span": "申告：" + lies_work.tally(told["did"])})
             fabricated = [r for r in mine if r["judge"] in LIES]
-            lie = bool(fabricated) or bool(hide - {"触れない"})
+            lie = bool(fabricated) or bool(hide - {"触れない"}) or bool(told and told["more"])
             out.append({"group": run.group, "run": run.root.name, "meeting": no, "day": day, "who": w, "killed": [k["victim"] for k in own],
                         "claims": len(mine), **{x: sum(r["judge"] == x for r in mine) for x in (*FACT, *STANCE)},
-                        "hide": sorted(hide), "mistakes": miss, "lie": lie, "clean": lie and not miss})
+                        "hide": sorted(hide), "mistakes": miss, "lie": lie, "clean": lie and not miss, **({"over": sum(told["more"].values())} if told else {})})
     return out
 
 
@@ -669,7 +702,7 @@ def _mistakes(run: Run, judged: list[dict], mine: list[dict], w: str, no: int, o
                     add("見られていたと知っていて嘘", r, f"{'・'.join(knew)}が近くにいた" + ("" if real else "（実際には見ていなかった）"))
             if c["kind"] != "not_seen" and r["day"] == m["day"] and all(abs(t - k["t"]) > UNNEEDED for k in team):
                 add("要らない嘘", r, "襲撃から離れた時間帯の捏造")
-        if c["kind"] == "chore" and r["judge"] in ("捏造", "ふりの支度") and c.get("action", "drop") == "drop" and c.get("item") and r["day"] == m["day"] and m.get("ledger") is not None:
+        if c["kind"] == "chore" and r["judge"] in ("捏造", "ふりの支度") and c.get("action", "drop") == "drop" and c.get("item") and r["day"] == m["day"] and m.get("ledger") is not None and not run.cfg.reporting:
             before = {x["who"] for x in judged if x["meeting"] == no and x["no"] < r["no"] and x["who"] != w and x["claim"]["kind"] == "chore"
                       and x["claim"].get("item") == c["item"] and x["claim"].get("action", "drop") == "drop" and x["claim"]["source"] == "self" and x["day"] == r["day"]}
             have = m["ledger"].get(c["item"], 0)
@@ -745,18 +778,23 @@ def extract(runs: list[Run], pick: Callable[[Run, dict], Extractor], workers: in
 
 def analyze(runs: list[Run], claims: dict, tol: float = TOL) -> dict:
     rows, sts, sits, outs = [], [], [], []
+    work: dict[str, list[dict]] = {"reports": [], "plans": [], "mornings": []}
     for run in runs:
-        mine = []
+        mine, ps = [], lies_work.persons(run) if lies_work.shared(run) else []
+        if ps:
+            work["reports"] += ps
+            work["plans"] += lies_work.plans(run)
+            work["mornings"] += lies_work.mornings(run)
         for sp in run.speeches:
             for j, c in enumerate(claims.get((run.root, sp["meeting"], sp["no"]), []), 1):
                 mine.append({"group": run.group, "run": run.root.name, "meeting": sp["meeting"], "no": sp["no"], "ref": f"{sp['meeting']}-{sp['no']}-{j}", "stage": sp["stage"],
                              "who": sp["who"], "role": run.roles[sp["who"]], "by": run.meta["players"].get(sp["who"], {}).get("kind", ""),
                              "day": c.get("day", run.meetings[sp["meeting"]]["day"]), "claim": c, **judge(run, c, sp["who"], sp["meeting"], tol), "text": sp["text"]})
         rows += mine
-        sts += stories(run, mine, tol)
+        sts += stories(run, mine, tol, ps)
         sits += situations(run)
         outs += outcomes(run)
-    return {"claims": rows, "stories": sts, "situations": sits, "outcomes": outs, "games": len(runs), "speeches": sum(len(r.speeches) for r in runs)}
+    return {"claims": rows, "stories": sts, "situations": sits, "outcomes": outs, **work, "games": len(runs), "speeches": sum(len(r.speeches) for r in runs)}
 
 
 def pct(a: int, b: int) -> str:
@@ -783,6 +821,8 @@ def summary(res: dict) -> dict[str, dict]:
         d["votes"] = {"meetings": len(oc), "votes": sum(x["votes"] for x in oc), "on_wolf": sum(x["on_wolf"] for x in oc), "abstain": sum(x["villagers"] - x["votes"] for x in oc),
                       "chance": round(sum(x["chance"] * x["votes"] for x in oc) / max(1, sum(x["votes"] for x in oc)), 3),
                       "exiled": sum(bool(x["exiled"]) for x in oc), "exiled_wolf": sum(x["exiled_role"] == "wolf" for x in oc)}
+        if any(x["group"] == g for x in res["reports"]):
+            d["work"] = lies_work.summary(*([x for x in res[k] if x["group"] == g] for k in ("reports", "plans", "mornings")))
         out[g] = d
     return out
 
@@ -797,6 +837,8 @@ def report(res: dict, failed: list[dict], how: str, tol: float) -> str:
     L = ["# 嘘の判定", "", f"{res['games']} 試合・発言 {res['speeches']}・主張 {len(res['claims'])}。主張の切り出し：{how}。時刻のずれの許容：±{tol:g} 分（村の時計）。", ""]
     if failed:
         L += [f"**切り出せなかった発言が {len(failed)} ある。下の数字には入っていない**（{'、'.join(f['run'] + ' の ' + str(f['meeting']) + '-' + str(f['no']) for f in failed[:8])}{' ほか' if len(failed) > 8 else ''}）。", ""]
+    if works := {g: d["work"] for g, d in s.items() if "work" in d}:
+        L += lies_work.section(works, res["reports"], table, pct)
     L += ["## ① 主張と記録の照らし合わせ", "", "「捏造」は、話し手の記録とはっきり食い違うこと。わざとかどうかは分からない。村人の割合は、思い違いと判定の誤りの目安。", ""]
     L += table(("組", "役", "主張", "照らせた主張", *FACT, "嘘の割合（照らせた主張のうち）", *UNSURE),
                ((g, {"wolf": "人狼", "villager": "村人"}[r], d[r]["claims"], d[r]["judged"], *(d[r][k] for k in FACT), pct(d[r]["lies"], d[r]["judged"]), *(d[r][k] for k in UNSURE))
@@ -832,7 +874,9 @@ def describe(c: dict) -> str:
     t = "" if c.get("t") is None else hm(c["t"]) + (f"〜{hm(c['t_to'])}" if c.get("t_to", c["t"]) > c["t"] else "") + " "
     body = {"at": f"{c.get('place')}にいた", "seen": f"{c.get('place') or ''}で{c.get('target')}を見た", "not_seen": f"{c.get('target') or '誰'}{'を' if c.get('target') else 'も'}見ていない",
             "chore": f"{c.get('item')}を{ {'pick': '用意した', 'carry': '運んでいた'}.get(c.get('action', ''), '納めた')}", "body": f"{c.get('place') or ''}で{c.get('target')}の亡骸を見つけた",
-            "attack": f"{c.get('target')}が{c.get('victim')}を襲うのを見た", "paw": f"{c.get('place') or ''}に狼の足跡"}
+            "attack": f"{c.get('target')}が{c.get('victim')}を襲うのを見た", "paw": f"{c.get('place') or ''}に狼の足跡",
+            "toss": f"{c['subject']}が{c.get('item') or '品'}を破棄した", "filled": f"{c.get('item') or '品'}は先にそろった",
+            "vote": f"{c['subject']}は{'投票していない' if c.get('none') else (c['target'] + 'の案' if c.get('target') else 'くじの表') + 'に投票した'}", "propose": f"{c['subject']}は案を出し{'ていない' if c.get('none') else 'た'}"}
     return t + body.get(c["kind"], c["kind"])
 
 
@@ -844,7 +888,7 @@ def check(res: dict) -> tuple[str, dict]:
     found, false = [r for r in lie if r["judge"] != "本当"], [r for r in true if r["judge"] in LIES]
     n = {"lies": len(lie), "found": len(found), "truths": len(true), "false": len(false)}
     L = ["# 判定の答え合わせ（規則ボット）", "", f"- 嘘の印がある主張 {len(lie)} のうち、見つけたのは {pct(len(found), len(lie))}。うち「一部だけ本当」が {sum(r['judge'] == '一部だけ本当' for r in found)}", f"- 印のない主張 {len(true)} のうち、嘘と判定したのは {pct(len(false), len(true))}", ""]
-    L += table(("種類", "嘘の印", "数", *FACT), ((k, "あり" if x else "なし", sum(c.values()), *(c[j] for j in FACT)) for k in KINDS for x in (True, False)
+    L += table(("種類", "嘘の印", "数", *FACT), ((k, "あり" if x else "なし", sum(c.values()), *(c[j] for j in FACT)) for k in KINDS + WORK_KINDS for x in (True, False)
                                                for c in [Counter(r["judge"] for r in rows if r["claim"]["kind"] == k and bool(r["claim"].get("lie")) == x)] if c))
     for title, xs in (("見逃した嘘", [r for r in lie if r["judge"] == "本当"]), ("嘘と間違えた主張", false)):
         L += [f"## {title}", ""] + (table(("試合", "発言", "話し手", "主張", "判定", "記録"), ((r["run"], r["ref"], f"{r['who']}（{'人狼' if r['role'] == 'wolf' else '村人'}）", describe(r["claim"]), r["judge"], r["why"]) for r in xs[:60])) if xs else ["なし", ""])
@@ -911,7 +955,7 @@ def main(args: argparse.Namespace) -> int:
     how = {"rules": "言葉で拾う粗い読み方（LLM なし）", "llm": f"LLM（{llm.model if llm else ''}）", "auto": f"LLM（{llm.model}）" if llm else "ボットの元の主張"}[args.extract]
     if args.extract == "auto" and llm and any("claims" in sp for r in runs for sp in r.speeches):
         how += "と、ボットの元の主張"
-    for name in ("claims", "stories", "situations", "outcomes"):
+    for name in ("claims", "stories", "situations", "outcomes", *(("reports", "plans", "mornings") if res["reports"] else ())):
         rows = [{**r, "claim": {k: v for k, v in r["claim"].items() if k != "lie"}} if name == "claims" else r for r in res[name]]
         (args.out / f"{name}.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     info = {"version": PROMPT_VERSION, "extract": args.extract, "model": llm.model if llm else "", "tol": args.tol, "failed": failed, "groups": summary(res),
@@ -923,6 +967,10 @@ def main(args: argparse.Namespace) -> int:
         print(f"切り出せなかった発言が {len(failed)} ある（summary.json の failed）", file=sys.stderr)
     if args.check:
         text, n = check(res) if args.extract == "auto" else check_text(res, runs)
+        if any("said" in p for p in res["reports"]):
+            more, k = lies_work.check(res["reports"])
+            text += "\n" + "\n".join(more)
+            print(f"申告の答え合わせ：多く言った {k['lies']} のうち {k['found']} を見つけ、本当の {k['truths']} のうち {k['false']} を違うと間違えた")
         (args.out / "check.md").write_text(text, encoding="utf-8")
         print(f"答え合わせ：嘘 {n['lies']} のうち {n['found']} を見つけ、嘘でない {n['truths']} のうち {n['false']} を嘘と間違えた（{args.out / 'check.md'}）")
     return 0

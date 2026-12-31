@@ -415,7 +415,10 @@ class Mind:
         """自分の記録をそのまま話す（村人のボットの証言。人間の画面の「記録から下書き」にも使う）"""
         path = self._path_claims(2)
         saw = self._saw_claims(2)
-        return self._speech(self._facts() + path + (saw or [dict(k="alone")]))
+        return self._speech(self._facts() + path + (saw or [self._nobody()]))
+
+    def _nobody(self) -> dict:
+        return dict(k="alone")
 
     def _speech(self, claims: list[dict], to: str = "") -> Speech:
         text, kept = speak(claims, self.tone, self.v.cfg.speech_max_chars)
@@ -583,6 +586,9 @@ class WolfMind(Mind):
         if self.windows and self.rng.random() < 0.55:     # 作り話で埋める。そうでなければ、その間のことは黙っている
             rows = rows[:limit - 1] + [self._cover_claim(self.windows[-1])]
         return sorted(rows, key=lambda c: c.get("t", c.get("t0")))
+
+    def _nobody(self) -> dict:
+        return dict(k="alone", **({"lie": True} if super()._saw_claims(1) else {}))      # 見た人を隠して「誰にも会わなかった」と言う
 
     def _saw_claims(self, limit: int) -> list[dict]:
         """仲間に不利な目撃と、自分がその場にいたと分かる目撃は話さない"""
