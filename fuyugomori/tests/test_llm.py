@@ -8,14 +8,14 @@ from fuyugomori.players.base import View
 from fuyugomori.players.llm import LlmError, LlmSettings, Prompts, PROMPTS, llm_factory, parse_json
 from fuyugomori.session import Session
 
-from .conftest import put
+from .conftest import put, V1
 from .fake_llm import FakeLlm
 
 
 def play(url, run_dir=None, spec="all", seed=1, retries=3, **cfg):
     s = LlmSettings(model="nise", base_url=url, api_key="himitsu", retries=retries, backoff=0.01, timeout=5)
     make = llm_factory(spec, s)
-    c = make_config({"players": 5, "wolves": 1, "day_seconds": 40, "max_days": 2, **cfg})
+    c = make_config({**V1, "players": 5, "wolves": 1, "day_seconds": 40, "max_days": 2, **cfg})
     names = Session(c, seed=seed).game.players
     return Session(c, seed=seed, factories={n: make for n in names}, run_dir=run_dir)
 

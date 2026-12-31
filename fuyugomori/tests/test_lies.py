@@ -9,6 +9,8 @@ from fuyugomori.config import make_config
 from fuyugomori.session import Session
 from fuyugomori.words import parse
 
+from .conftest import V1
+
 from .fake_llm import FakeLlm
 
 NAMES = {"アキラ": "wolf", "イツキ": "villager", "カエデ": "villager", "シオン": "villager", "ツバサ": "wolf"}
@@ -27,7 +29,7 @@ def note(kind: str, clock: str, place: str, end: str = "", **data) -> dict:
 @pytest.fixture
 def village_day():
     """1 日ぶんの作り物の記録。アキラ（人狼）は 12:00 に食料庫でシオンを襲い、12:40 から祠、14:00 から広場。イツキはずっと広場"""
-    run = lies.Run(None, "g", {"config": make_config({}).to_dict(), "roles": NAMES, "players": {}})
+    run = lies.Run(None, "g", {"config": make_config(V1).to_dict(), "roles": NAMES, "players": {}})
     truth = [{"kind": "dawn", "day": 1, "tick": 0}, {"kind": "kill", "day": 1, "tick": tick("12:00"), "clock": "12:00", "killer": "アキラ", "victim": "シオン", "place": "食料庫", "witnesses": []},
              {"kind": "meeting_open", "day": 1, "tick": 2000, "no": 1, "ledger": {"水": 1}, "missing": ["シオン"]},
              {"kind": "ballot", "meeting": 1, "stage": "nominate", "votes": {"アキラ": "イツキ", "イツキ": "アキラ", "カエデ": "", "ツバサ": "イツキ"}}, {"kind": "exile", "day": 1, "who": ""}]
@@ -160,7 +162,7 @@ def village_day_named(run):
 def games(tmp_path_factory):
     d = tmp_path_factory.mktemp("lies") / "bots"
     for seed in range(8):
-        Session(make_config({}), seed=seed, run_dir=d / f"s{seed}", frames=False).run()
+        Session(make_config(V1), seed=seed, run_dir=d / f"s{seed}", frames=False).run()
     return d
 
 

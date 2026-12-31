@@ -24,9 +24,11 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .config import TPS
 from .game import ROLE_JA, WIN_TEXT
+from .memory import tally
 from .words import hm
 
 if TYPE_CHECKING:
+    from .council import Council
     from .game import Game
     from .meeting import Meeting
 
@@ -59,11 +61,11 @@ class Recorder:
             (self.system / n).mkdir(parents=True, exist_ok=True)
         self._buf: dict[Path, list[str]] = {}
         self._events: list[dict] = []
-        self._transcripts: list[tuple[list[str], str]] = []
+        self._transcripts: list[tuple[list[str], str, int]] = []      # (出た人, 文, 寄り合いの番号。朝の相談は 0)
         self._json(self.system / "meta.json", {
             "game": "fuyugomori", "seed": game.seed, "map": game.village.name, "tps": TPS, "config": game.cfg.to_dict(),
             "roles": {n: p.role for n, p in game.players.items()}, "players": controllers,
-            "chores": {n: [c.kind.item for c in p.chores] for n, p in game.players.items()}})
+            **({"work": game.stock.days} if game.stock else {"chores": {n: [c.kind.item for c in p.chores] for n, p in game.players.items()}})})
 
     @staticmethod
     def _json(path: Path, obj: Any) -> None:
@@ -111,10 +113,17 @@ class Recorder:
             (self.dir / "agents" / n / "history.log").write_text(m.log(), encoding="utf-8")
         self.flush()
 
+    def council(self, m: "Council") -> None:
+        """朝の相談も、出た人の meetings.log に残す"""
+        self._attended(list(m.alive), m.transcript(), 0)
+
     def meeting(self, m: "Meeting") -> None:
-        self._transcripts.append((list(m.alive), m.transcript()))
+        self._attended(list(m.alive), m.transcript(), m.no)
+
+    def _attended(self, who_was: list[str], transcript: str, no: int) -> None:
+        self._transcripts.append((who_was, transcript, no))
         for n in self.g.players:
-            text = "\n".join(t for who, t in self._transcripts if n in who)
+            text = "\n".join(t for who, t, _ in self._transcripts if n in who)
             (self.dir / "agents" / n / "meetings.log").write_text(text, encoding="utf-8")
         self.flush()
 
@@ -127,7 +136,7 @@ class Recorder:
             (self.system / n / "history.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
         result = {**summary(g, self._events), **(extra or {})}
         self._json(self.system / "result.json", result)
-        (self.system / "truth.md").write_text(truth_md(g, self._events, [t for _, t in self._transcripts]), encoding="utf-8")
+        (self.system / "truth.md").write_text(truth_md(g, self._events, [(no, t) for _, t, no in self._transcripts]), encoding="utf-8")
         return result
 
 
@@ -147,10 +156,29 @@ def summary(g: "Game", events: list[dict]) -> dict:
         "wolf_speeches": sum(g.players[e["who"]].is_wolf for e in speeches),
         "villager_votes": len(crew_votes), "villager_votes_on_wolf": sum(bool(v) and g.players[v].is_wolf for v in crew_votes),
         "villager_votes_abstain": sum(not v for v in crew_votes),
+        **(_work_numbers(g, events) if g.stock else {}),
     }
 
 
-def truth_md(g: "Game", events: list[dict], transcripts: list[str]) -> str:
+def _work_numbers(g: "Game", events: list[dict]) -> dict:
+    """朝の相談・破棄・申告の数字"""
+    wolf = lambda n: g.players[n].is_wolf                                                # noqa: E731
+    of = lambda k: [e for e in events if e["kind"] == k]                                 # noqa: E731
+    plans, allots, tosses, reports = [e for e in of("plan") if e["moves"]], of("allot"), of("discard"), [e for e in of("report") if e["did"] is not None]
+    over = lambda e: sum(max(0, n - e["actual"].get(x, 0)) for x, n in e["did"].items())  # noqa: E731
+    ballots = [e for e in of("plan_ballot") if e["stage"] == "plan_vote"]
+    return {
+        "plans": len(plans), "plans_by_wolves": sum(wolf(e["who"]) for e in plans), "plan_moves": sum(len(e["moves"]) for e in plans),
+        "plans_adopted": sum(bool(e["by"]) for e in allots), "plans_adopted_wolf": sum(any(wolf(n) for n in e["by"]) for e in allots),
+        "plan_runoffs": sum(e["stage"] == "runoff" for e in of("plan_ballot")),
+        "wolf_votes_for_mate": sum(wolf(who) and v in g.players and wolf(v) and v != who for e in ballots for who, v in e["votes"].items()),
+        "discards": len(tosses), "discards_by_wolves": sum(wolf(e["who"]) for e in tosses), "helped": sum(bool(e.get("helping")) and not e.get("crow") for e in of("drop")),
+        "reports": len(reports), "reports_over": sum(over(e) > 0 for e in reports), "reports_over_wolves": sum(over(e) > 0 and wolf(e["who"]) for e in reports),
+        "overclaimed": sum(map(over, reports)),
+    }
+
+
+def truth_md(g: "Game", events: list[dict], transcripts: list[tuple[int, str]]) -> str:
     """人が読むための正解（配役・襲撃・出来事・寄り合い）"""
     out = ["# 試合の正解", "", "| 名前 | 役職 | 結末 |", "|---|---|---|"]
     fate = {"": "生き残った", "killed": "襲われた", "exiled": "追放された"}
@@ -160,13 +188,13 @@ def truth_md(g: "Game", events: list[dict], transcripts: list[str]) -> str:
     out += ["", "## 襲撃", "", "| 日・時刻 | 場所 | 人狼 | 襲われた人 | 見ていた人 |", "|---|---|---|---|---|"]
     out += [f"| {k['day']}日目 {g.clock(k['tick'])} | {k['place']} | {k['killer']} | {k['victim']} | {'、'.join(k['witnesses']) or 'なし'} |" for k in g.kills]
     out += ["", "## 出来事", ""]
-    skip = {"game_start", "speech", "silent", "ballot"}
+    skip = {"game_start", "speech", "silent", "ballot", "plan", "plan_ballot"}
     for e in events:
         if e["kind"] not in skip:
             out.append(f"- {e['day']}日目 {e['clock']}（tick {e['tick']}）{_event_text(e)}")
-    out += ["", "## 寄り合い", ""]
+    out += ["", "## 朝の相談と寄り合い" if g.stock else "## 寄り合い", ""]
     lies = {(e["meeting"], e["no"]): [c for c in e["claims"] if c.get("lie")] for e in events if e["kind"] == "speech" and "claims" in e}
-    for no, t in enumerate(transcripts, 1):
+    for no, t in transcripts:
         out.append("```")
         for row in t.rstrip().split("\n"):
             out.append(row)
@@ -203,5 +231,10 @@ def _event_text(e: dict) -> str:
         "exile": lambda: f"{who}（{ROLE_JA[e['role']]}）が追放された" if who else "誰も追放されなかった",
         "caw": lambda: f"{who}のカラスが{e['place']}で鳴いた（{e['band']}、{e['area']}）" + ("。人狼の鳴きまね" if e["mimic"] else ""),
         "takeover": lambda: f"{who}の人が席を離れ、ここからはボットが動かす",
+        "allot": lambda: f"今日の分担が決まった（{'と'.join(e['by']) + 'の案' if e['by'] else '初期案'}）：" + "／".join(f"{n}＝{tally(x)}" for n, x in e["table"].items()),
+        "filled": lambda: f"{e['item']}がそろった" + (f"。{'と'.join(e['held'])}の手から消えた" if e["held"] else ""),
+        "discard": lambda: f"{who}が{e['place']}で{e['item']}を破棄した{fake}{seen('witnesses')}",
+        "lost": lambda: f"日が暮れ、{who}が運んでいた{e['item']}は納められなかった",
+        "report": lambda: f"{who}の申告：{'なし' if e['did'] is None else tally(e['did'])}（実際は{tally(e['actual'])}）" + ("" if e["did"] is None or e["did"] == e["actual"] else "　← 違う"),
         "game_over": lambda: WIN_TEXT[(e["winner"], e["reason"])],
     }[k]()

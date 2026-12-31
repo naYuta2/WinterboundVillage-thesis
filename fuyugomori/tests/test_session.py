@@ -8,11 +8,13 @@ from fuyugomori.config import make_config
 from fuyugomori.session import Session
 from fuyugomori.words import hm, parse, speak
 
+from .conftest import V1
+
 
 @pytest.fixture(scope="module")
 def played(tmp_path_factory):
     d = tmp_path_factory.mktemp("run")
-    s = Session(make_config({}), seed=5, run_dir=d / "a")
+    s = Session(make_config(V1), seed=5, run_dir=d / "a")
     s.run()
     return s, d / "a"
 
@@ -21,7 +23,7 @@ def played(tmp_path_factory):
 def played_beast(tmp_path_factory):
     """狼に変わってから襲うルールの試合"""
     d = tmp_path_factory.mktemp("beast")
-    s = Session(make_config({"beast_form": True}), seed=5, run_dir=d / "a")
+    s = Session(make_config({**V1, "beast_form": True}), seed=5, run_dir=d / "a")
     s.run()
     return s, d / "a"
 
@@ -32,7 +34,7 @@ def rows(p: Path) -> list[dict]:
 
 def test_same_seed_gives_the_same_game(played, tmp_path):
     s, d = played
-    Session(make_config({}), seed=5, run_dir=tmp_path / "b").run()
+    Session(make_config(V1), seed=5, run_dir=tmp_path / "b").run()
     for name in ("system/truth.jsonl", "system/meetings.jsonl", "system/frames.jsonl"):
         assert (d / name).read_bytes() == (tmp_path / "b" / name).read_bytes()
 
@@ -48,7 +50,7 @@ def test_all_files_are_written(played):
 
 def test_a_run_folder_is_never_overwritten(played):
     with pytest.raises(FileExistsError):
-        Session(make_config({}), seed=5, run_dir=played[1])
+        Session(make_config(V1), seed=5, run_dir=played[1])
 
 
 def test_villager_records_never_name_a_beast_they_could_not_recognise(played_beast):
@@ -68,7 +70,7 @@ def test_villager_records_never_name_a_beast_they_could_not_recognise(played_bea
 
 def test_attack_is_recorded_only_by_the_real_witnesses(played, tmp_path):
     for seed in range(5, 11):
-        s = played[0] if seed == 5 else Session(make_config({}), seed=seed)
+        s = played[0] if seed == 5 else Session(make_config(V1), seed=seed)
         if seed != 5:
             s.run()
         truth = {(k["tick"], k["killer"], k["victim"], w) for k in s.game.kills for w in k["witnesses"]}
@@ -104,12 +106,12 @@ def test_villager_bots_do_not_lie_on_purpose(played):
 
 @pytest.mark.parametrize("players,wolves", [(3, 1), (6, 1), (12, 3)])
 def test_other_sizes_finish(players, wolves):
-    r = Session(make_config({"players": players, "wolves": wolves}), seed=2).run()
+    r = Session(make_config({**V1, "players": players, "wolves": wolves}), seed=2).run()
     assert r["finished"] and r["winner"] in ("wolf", "villager", "")
 
 
 def test_max_days_ends_without_a_winner():
-    r = Session(make_config({"max_days": 1, "day_seconds": 20}), seed=0).run()
+    r = Session(make_config({**V1, "max_days": 1, "day_seconds": 20}), seed=0).run()
     assert (r["winner"], r["reason"], r["days"]) == ("", "max_days", 1)
 
 
@@ -153,7 +155,7 @@ def test_a_dead_witness_is_quoted_at_the_meeting():
     from fuyugomori.game import Command
     from fuyugomori.players.bot import Bot, Idle
     names = ["アキラ", "イツキ", "カエデ", "シオン", "ツバサ"]
-    s = Session(make_config({"players": 5, "wolves": 1, "day_seconds": 20}), names=names, roles={"アキラ": "wolf"}, factories={n: Idle for n in names if n != "シオン"})
+    s = Session(make_config({**V1, "players": 5, "wolves": 1, "day_seconds": 20}), names=names, roles={"アキラ": "wolf"}, factories={n: Idle for n in names if n != "シオン"})
     s.start()
     g = s.game
     for n, x in zip(names, (6, 7, 30, 31, 55)):
@@ -173,7 +175,7 @@ def test_a_dead_witness_is_quoted_at_the_meeting():
 
 def test_every_day_has_exactly_one_meeting():
     for seed in range(4):
-        s = Session(make_config({}), seed=seed)
+        s = Session(make_config(V1), seed=seed)
         r = s.run()
         assert r["bell_meetings"] == 0 and r["meetings"] in (r["days"], r["days"] - 1)      # 最後の日は、日没の前に決着することがある
         per = {}

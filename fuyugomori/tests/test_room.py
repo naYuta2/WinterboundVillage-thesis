@@ -11,6 +11,8 @@ from fuyugomori.config import make_config
 from fuyugomori.room import Room
 from fuyugomori.server import Server
 
+from .conftest import V1
+
 
 class Clock:
     """手で進める時計"""
@@ -28,7 +30,7 @@ class Table:
     """部屋と、つないだ人たち"""
     def __init__(self, clock, **cfg):
         self.clock = clock
-        self.room = Room(make_config({"players": 5, "wolves": 1, "day_seconds": 30, **cfg}), seed=3)
+        self.room = Room(make_config({**V1, "players": 5, "wolves": 1, "day_seconds": 30, **cfg}), seed=3)
         self.got = {}
 
     def join(self, **prefs) -> int:

@@ -11,7 +11,7 @@ from fuyugomori.players.base import View
 from fuyugomori.players.crow import Pilot, bands_left
 from fuyugomori.session import Session
 
-from .conftest import put, run
+from .conftest import put, run, V1
 from .test_game import PLAZA, strike
 from .test_room import table          # noqa: F401  部屋のテストの道具
 
@@ -119,7 +119,7 @@ def test_the_experiment_rules_have_no_caws(make_game):
 
 
 def test_the_dead_caw_only_from_the_next_morning(make_game):
-    assert make_config({}).caw_same_day is False
+    assert make_config(V1).caw_same_day is False
     g = fallen(make_game, caw_same_day=False)
     p = g.players["イツキ"]
     run(g, 60 * 20 - 100, イツキ=dict(act="caw"))              # 当日は、何度押しても鳴けない
@@ -212,7 +212,7 @@ def test_bands_left_shrink_through_the_day(make_game):
 def test_bot_games_use_crows_and_record_them(tmp_path):
     caws = mimics = 0
     for seed in range(4):
-        s = Session(make_config({"crow_caw": True, "crow_mimic": True}), seed=seed, run_dir=tmp_path / str(seed) if seed == 0 else None)
+        s = Session(make_config({**V1, "crow_caw": True, "crow_mimic": True}), seed=seed, run_dir=tmp_path / str(seed) if seed == 0 else None)
         r = s.run()
         caws, mimics = caws + r["caws"], mimics + r["mimics"]
         assert r["chores_by_crows"] == sum(d["crow"] for d in s.game.deliveries)

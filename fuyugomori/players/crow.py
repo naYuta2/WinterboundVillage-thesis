@@ -12,7 +12,7 @@ import random
 from typing import Optional
 
 from ..config import TPS
-from ..game import BANDS, Command, band_of
+from ..game import BANDS, CHORES, Command, band_of
 from .base import View
 
 NEAR = 0.9            # 台のここまで近づいてから作業を始める（ユニット）
@@ -38,6 +38,16 @@ class Pilot:
         if me.work or me.is_wolf:
             return Command()
         st = v.village.stations
+        if v.cfg.shared_work:                             # 誰の分でもよいので、残っていそうな品を近い順に見に行く
+            if me.carry:
+                x, s = me.carry.kind.item, st[me.carry.kind.dst]
+            else:
+                rest = [(math.hypot(st[CHORES[x].src].x - me.x, st[CHORES[x].src].y - me.y), x) for x in v.helpable()]
+                if not rest:
+                    return Command()
+                x = min(rest)[1]
+                s = st[CHORES[x].src]
+            return Command(act="work", target=x) if math.hypot(s.x - me.x, s.y - me.y) <= NEAR else self.fly(s.x, s.y)
         if me.carry:
             c, s = me.carry, st[me.carry.kind.dst]
         else:

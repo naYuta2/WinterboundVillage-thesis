@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .config import Config
+from .council import Council
 from .game import Game
-from .meeting import Ask, Line, Meeting, Speech
+from .meeting import Ask, Gathering, Line, Meeting, blank
 from .players.base import Controller, View
 from .players.bot import Bot
 from .record import Recorder, summary
@@ -30,6 +31,8 @@ class Session:
         self.game = Game(cfg, village=village, names=names, roles=roles, seed=seed)
         self.meeting: Optional[Meeting] = None
         self.meetings: list[Meeting] = []
+        self.council: Optional[Council] = None                   # 朝の相談（分担が決まるまで）
+        self.councils: list[Council] = []
         self.controllers: dict[str, Controller] = {}
         for n in self.game.players:
             make, view = (factories or {}).get(n), View(self.game, n)
@@ -42,7 +45,7 @@ class Session:
         self.log: list[dict] = []                                # 起きたことの全部（結果の画面で使う）
         self.result: Optional[dict] = None
         self._asked: dict[str, int] = {}                         # 名前 → 渡し終えた問いの番号
-        self.closing: Optional[Meeting] = None                   # 終わったばかりの寄り合い（実時間では、結果を見せる間だけ入っている）
+        self.closing: Optional[Gathering] = None                 # 終わったばかりの寄り合いか相談（実時間では、結果を見せる間だけ入っている）
         self._quiet_until = 0.0
         self._ask_since: dict[str, float] = {}
 
@@ -50,6 +53,18 @@ class Session:
     def start(self) -> None:
         self.game.start()
         self._drain()
+        self._morning()
+
+    @property
+    def talk(self) -> Optional[Gathering]:
+        """いま開かれている、朝の相談か寄り合い"""
+        return self.council or self.meeting
+
+    def limit(self, a: Ask) -> float:
+        """人間の持ち時間（秒）"""
+        cfg = self.game.cfg
+        return {"plan": cfg.human_plan_seconds, "plan_vote": cfg.human_plan_vote_seconds, "runoff": cfg.human_runoff_seconds,
+                "report": cfg.human_report_seconds}.get(a.kind, cfg.human_vote_seconds if a.is_vote else cfg.human_speak_seconds)
 
     @property
     def over(self) -> bool:
@@ -76,6 +91,22 @@ class Session:
         self._drain()
         self._maybe_finish()
 
+    def _morning(self) -> None:
+        """分担を決める朝なら、相談を始める"""
+        if self.game.phase == "plan":
+            self.council = Council(self.game)
+            self.councils.append(self.council)
+            self._asked.clear()
+
+    def _close_council(self) -> None:
+        m, self.council = self.council, None
+        self.game.allot(m.result, m.how, m.by)
+        if self.recorder:
+            self.recorder.council(m)
+        for n in self.game.active():
+            self.controllers[n].on_council_end(m)
+        self._drain()
+
     def _open_meeting(self) -> None:
         if self.recorder:
             self.recorder.history()
@@ -85,7 +116,7 @@ class Session:
 
     def _deliver_asks(self) -> None:
         """まだ渡していない問いを、操作役に渡す"""
-        m = self.meeting
+        m = self.talk
         for who, a in list(m.asks.items()):
             if self._asked.get(who) != a.id:
                 self._asked[who] = a.id
@@ -100,8 +131,14 @@ class Session:
         self._asked.pop(who, None)
 
     def _submit(self, who: str, value) -> None:
-        """答えを寄り合いに渡し、進んだら全員に知らせる"""
-        m = self.meeting
+        """答えを寄り合い（か朝の相談）に渡し、進んだら全員に知らせる"""
+        m = self.talk
+        if m is self.council:
+            m.answer(who, value)
+            self._drain()
+            if m.done:
+                self._close_council()
+            return
         before = len(m.lines), len(m.ballots)
         m.answer(who, value)
         if (len(m.lines), len(m.ballots)) != before:
@@ -123,6 +160,7 @@ class Session:
                 self.controllers[n].overhear(m)
         self._drain()
         self._maybe_finish()
+        self._morning()
 
     def _maybe_finish(self) -> None:
         if self.over and self.result is None:
@@ -146,12 +184,12 @@ class Session:
         if self.game.phase == "ready":
             self.start()
         while not self.over:
-            if self.meeting is None:
+            if self.talk is None:
                 while not all(self.controllers[n].ready() for n in self.game.active()):
                     time.sleep(0.005)
                 self._day_tick()
                 continue
-            m = self.meeting
+            m = self.talk
             self._deliver_asks()
             moved = False
             for who in list(m.asks):
@@ -159,7 +197,7 @@ class Session:
                 if ok:
                     moved = True
                     self._submit(who, value)
-            if m.done and on_meeting:
+            if m.done and on_meeting and isinstance(m, Meeting):
                 on_meeting(m)
             if not moved:
                 time.sleep(0.005)
@@ -168,35 +206,39 @@ class Session:
     # ── 実時間 ──
     def pump(self, wait_for_llm: bool = False) -> None:
         """実時間で 1 コマ進める。支度の時間なら 1 tick、寄り合いなら届いている答えを 1 つ進める"""
-        if self.meeting is None and time.monotonic() < self._quiet_until:
+        if (self.meeting is None or self.council) and time.monotonic() < self._quiet_until:
             return                                               # 配役や、寄り合いの結果を読む間
         self.closing = None
         if self.over:
             return
-        if self.meeting is None:
+        if self.talk is None:
             if wait_for_llm and not all(self.controllers[n].ready() for n in self.game.active()):
                 return
             self._day_tick()
             if self.meeting:
                 self._quiet_until = time.monotonic() + 3.5       # 集まって、点呼と帳簿を読む間
             return
-        m, now = self.meeting, time.monotonic()
+        m, now = self.talk, time.monotonic()
         if now < self._quiet_until:
             return
         self._deliver_asks()
         for who in list(m.asks):
             a = m.asks[who]
             c = self.controllers[who]
-            limit = self.game.cfg.human_vote_seconds if a.is_vote else self.game.cfg.human_speak_seconds
             ok, value = c.poll()
-            if not ok and c.kind == "human" and now - self._ask_since[who] > limit:
-                ok, value = True, ("" if a.is_vote else Speech())
+            if not ok and c.kind == "human" and now - self._ask_since[who] > self.limit(a):
+                ok, value = True, blank(a)
             if ok:
-                n = len(m.lines)
+                n, stage = len(m.lines), m.stage
                 self._submit(who, value)
-                if self.meeting is not m:
+                if self.talk is not m:
                     self.closing = m
                     self.hold(8.0)
+                    return
+                if isinstance(m, Council):
+                    continue
+                if stage == "report" and m.stage != "report":
+                    self._quiet_until = now + 9.0                # 点呼と、分担・申告・帳簿の表を読む間
                     return
                 if len(m.lines) > n:
                     self._quiet_until = now + self._reading_time(m.lines[-1])
@@ -207,12 +249,10 @@ class Session:
 
     def deadline(self, who: str) -> Optional[float]:
         """人間の番の残り秒"""
-        m = self.meeting
+        m = self.talk
         if not m or who not in m.asks or who not in self._ask_since:
             return None
-        a = m.asks[who]
-        limit = self.game.cfg.human_vote_seconds if a.is_vote else self.game.cfg.human_speak_seconds
-        return max(0.0, limit - (time.monotonic() - self._ask_since[who]))
+        return max(0.0, self.limit(m.asks[who]) - (time.monotonic() - self._ask_since[who]))
 
     def _reading_time(self, line: Line) -> float:
         """次の人が話すまでの間。人間がいないときや、話したのが人間のときは短い"""

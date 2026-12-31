@@ -15,6 +15,7 @@ from ..village import Village
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from ..council import Council
     from ..game import Command, Game
     from ..meeting import Answer, Ask, Meeting
 
@@ -100,6 +101,35 @@ class View:
     @property
     def can_caw(self) -> bool:
         return self._g.can_caw(self.me)
+
+    # ── 村全体の仕事 ──
+    @property
+    def today(self) -> dict[str, int]:
+        """今日のリスト（全員が知っている。残りの数ではない）"""
+        return dict(self._g.stock.today) if self._g.stock else {}
+
+    @property
+    def allotment(self) -> dict[str, list[str]]:
+        """今日の分担（全員が知っている）"""
+        return self._g.allotment
+
+    @property
+    def can_help(self) -> bool:
+        """自分の分担が終わっていて、ほかの人の分も運べるか"""
+        return bool(self._g.stock) and self._g.can_help(self.me)
+
+    @property
+    def carried_today(self) -> dict[str, int]:
+        """自分が今日、納めた数"""
+        return self._g.carried_today(self.name)
+
+    def known_left(self, item: str) -> Optional[int]:
+        """置き場所で最後に見た、今日の残り（まだ見ていなければ None）"""
+        return self.memory.stock[item][0] if item in self.memory.stock else None
+
+    def helpable(self) -> list[str]:
+        """手伝いに行ける品：今日のリストのうち、もうそろったと分かっているものを除く"""
+        return [x for x in self.today if self.known_left(x) != 0] if self.can_help else []
 
     @property
     def hungry(self) -> bool:
@@ -281,6 +311,9 @@ class Controller:
 
     def hear(self, meeting: "Meeting") -> None:
         """寄り合いで何かが起きた（発言・投票）あとに呼ばれる"""
+
+    def on_council_end(self, council: "Council") -> None:
+        """朝の相談で、今日の分担が決まったあとに呼ばれる"""
 
     def on_meeting_end(self, meeting: "Meeting") -> None:
         """寄り合いの結果が出たあとに呼ばれる"""

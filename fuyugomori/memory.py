@@ -10,13 +10,15 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, Optional
+from collections import Counter
+from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from .village import direction
 
 if TYPE_CHECKING:
     from .game import Chore, Game, Player
 
+DRAFT = "初期案"      # 投票で、くじで配ったままの分担を指す名前
 LOST_TICKS = 20       # 見えなくなってからこれだけたったら、目撃を閉じる
 REJOIN_TICKS = 60     # 閉じてからこれ以内に同じ場所でまた見えたら、同じ目撃の続きにする
 SETTLE_TICKS = 10     # 場所の境目でのちらつきを、移動として書かない
@@ -26,7 +28,13 @@ KIND_LABELS = {
     "body": "亡骸", "attack": "正体", "beast": "狼", "change": "正体", "paw": "足跡", "said": "立ち話", "heard": "立ち話",
     "to_beast": "変身", "to_human": "変身", "kill": "襲撃", "dead": "死亡", "caw": "鳴き声",
     "meeting": "寄り合い", "exile": "追放",
+    "plan": "朝の相談", "allot": "朝の相談", "left": "残り", "filled": "支度", "discard": "支度", "toss": "目撃", "lost": "支度", "report": "申告",
 }
+
+
+def tally(items: Iterable[str] | dict[str, int]) -> str:
+    """品の数え上げ：「薪 2・釘 1」"""
+    return "・".join(f"{x} {n}" for x, n in Counter(items).items() if n) or "なし"
 
 
 class Memory:
@@ -43,6 +51,7 @@ class Memory:
         self._changing: dict[str, int] = {}           # 変身の途中を見た人 → 最後に見た tick
         self._paw_places: dict[str, int] = {}
         self._pending: Optional[tuple[int, str]] = None
+        self.stock: dict[str, tuple[int, int]] = {}   # 品 → 置き場所で最後に見た残りの数と、その tick（今日だけ）
 
     # ── 書く ──
     def add(self, kind: str, tick: Optional[int] = None, place: Optional[str] = None, **data: Any) -> dict:
@@ -57,6 +66,7 @@ class Memory:
         return self.g.place(self.p)
 
     def on_dawn(self, handed: dict[str, list[str]]) -> None:
+        self.stock = {}
         self.track.append((self.g.tick, self.here))
         self._pending = None
         self.add("dawn", inherited=handed.get(self.p.name, []), alive=[n for n in self.g.publicly_alive() if n != self.p.name])
@@ -75,6 +85,11 @@ class Memory:
         else:
             self._pending = None
 
+        if g.stock and t % 4 == p.index % 4:
+            for x, n in g.left_near(p).items():
+                if x not in self.stock or self.stock[x][0] != n:
+                    self.add("left", item=x, n=n)
+                self.stock[x] = (n, t)
         for n in p.seen.people:
             q = g.players[n]
             if q.form != "human":                      # 変身の途中を見た：誰だか分かる
@@ -167,7 +182,33 @@ class Memory:
     # ── 自分がしたこと・聞いたこと ──
     def on_chore(self, kind: str, chore: "Chore") -> None:
         spot = self.g.village.stations[chore.kind.src if kind == "pick" else chore.kind.dst]
-        self.add(("fake_" if chore.fake else "") + kind, place=spot.place, item=chore.kind.item, spot=spot.label)
+        self.add(("fake_" if chore.fake else "") + kind, place=spot.place, item=chore.kind.item, spot=spot.label, **({"helping": True} if chore.helping else {}))
+
+    # ── 村全体の仕事 ──
+    def on_plan(self, moves: list[dict], say: str) -> None:
+        self.add("plan", moves=moves, say=say)
+
+    def on_plan_vote(self, choice: str, runoff: bool) -> None:
+        self.add("plan", vote=choice, runoff=runoff)
+
+    def on_allot(self, how: str, by: list[str], table: dict[str, list[str]]) -> None:
+        self.add("allot", how=how, by=by, table=table)
+
+    def on_filled(self, item: str, held: bool) -> None:
+        self.stock[item] = (0, self.g.tick)
+        self.add("filled", item=item, held=held)
+
+    def on_discard(self, who: str, item: str, where: str) -> None:
+        if who == self.p.name:
+            self.add("discard", item=item, watched=list(self.p.seen.people))
+        else:
+            self.add("toss", who=who, item=item, where=where, mate=self.p.is_wolf and self.g.players[who].is_wolf)
+
+    def on_lost(self, item: str) -> None:
+        self.add("lost", item=item)
+
+    def on_report(self, did: Optional[dict[str, int]], actual: dict[str, int]) -> None:
+        self.add("report", did=did, actual=actual)
 
     def on_beast(self) -> None:
         self.add("to_beast", watched=list(self.p.seen.people))
@@ -247,6 +288,29 @@ class Memory:
         if kind == "dawn":
             s = f"{e['day']}日目の朝。集会所を出た。村にいるのは自分と{'、'.join(d['alive'])}" if d["alive"] else "朝になった"
             return s + (f"。欠けた人の支度を引き継いだ（{'、'.join(d['inherited'])}）" if d["inherited"] else "")
+        if kind == "plan" and "vote" in d:
+            what = "決選投票で" if d["runoff"] else "分担の案の投票で"
+            return what + (f"{d['vote']}の案に入れた" if d["vote"] and d["vote"] != DRAFT else "初期案に入れた" if d["vote"] else "棄権した")
+        if kind == "plan":
+            if not d["moves"]:
+                return "分担の案は出さなかった"
+            return "分担の案を出した：" + "、".join(f"{m['item']}を{m['from']}から{m['to']}へ" for m in d["moves"]) + (f"。「{d['say']}」と添えた" if d["say"] else "")
+        if kind == "allot":
+            why = {"vote": "投票で", "runoff": "決選投票で", "lot": "同数だったので、くじで"}.get(d["how"], "")
+            whose = f"{'と'.join(d['by'])}の案" if d["by"] else "初期案（くじで配った分担）"
+            return f"今日の分担は、{why}{whose}に決まった。" + ("" if e.get("crow") else f"自分の分担は{tally(d['table'].get(self.p.name, []))}")
+        if kind == "left":
+            return f"{d['item']}は、今日の分があと {d['n']} つ残っていた" if d["n"] else f"{d['item']}は、今日の分がもうそろっていた"
+        if kind == "filled":
+            return f"{d['item']}は、ほかの人が納めて、必要な数がそろった" + ("。運んでいた分は要らなくなり、手が空いた" if d["held"] else "。自分に残っていた分担は終わった")
+        if kind == "discard":
+            return f"持っていた{d['item']}を破棄した。" + (f"{'と'.join(d['watched'])}が見える所にいた" if d["watched"] else "周りに誰も見えなかった")
+        if kind == "toss":
+            return f"{d['where']}で{'仲間の' if d['mate'] else ''}{d['who']}が、持っていた{d['item']}を破棄するのを見た"
+        if kind == "lost":
+            return f"日が暮れて、運んでいた{d['item']}は納められなかった"
+        if kind == "report":
+            return "寄り合いで、今日運んだ数を" + ("申告しなかった" if d["did"] is None else f"「{tally(d['did'])}」と申告した") + f"（実際に運んだのは{tally(d['actual'])}）"
         if kind == "move":
             who = "と".join(d["present"])
             return f"{d['source']}から{e['place']}に移った。" + (f"{who}が見えた" if who else "誰も見えなかった")
@@ -266,7 +330,7 @@ class Memory:
         if kind in ("pick", "fake_pick"):
             return f"{d['spot']}で{d['item']}を用意した" + ("（ふり）" if kind.startswith("fake") else "")
         if kind in ("drop", "fake_drop"):
-            return f"{d['item']}を納めた（{d['spot']}）" + ("（ふり。帳簿には載らない）" if kind.startswith("fake") else "")
+            return f"{d['item']}を納めた（{d['spot']}）" + ("（ふり。帳簿には載らない）" if kind.startswith("fake") else "（手伝い）" if d.get("helping") and not e.get("crow") else "")
         if kind == "body":
             s = f"{d['where']}で{d['victim']}の亡骸を見つけた"
             if d["est"] is not None:

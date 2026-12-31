@@ -35,8 +35,14 @@ class Config:
     day_seconds: float = 100.0         # 朝 8 時から日没 16 時までの、実際の長さ（秒）
     max_days: int = 10                 # この日の寄り合いが終わっても決まらなければ「打ち切り」（勝者なし）
 
+    # ── 村の仕事（ver2：村全体で分け合う。shared_work を False にすると、下の「支度」を使う ver1 の決まりになる） ──
+    shared_work: bool = True           # 村全体の仕事を、毎朝その日の分だけ出して分け合う
+    work_by_day: tuple[int, ...] = (18, 14, 10)   # 日ごとに出す仕事の数（8 人のとき。人数が違えば比例させる）。そのあとの日は、残りだけ
+    plan: bool = True                  # 朝に分担の案を出し合って投票する。False なら、くじで配った分担をそのまま使う
+    report: bool = True                # 日没に、運んだ数を全員が同時に申告する。False なら、1 人ずつ証言する
+
     # ── 支度（タスク） ──
-    chores: int = 7                    # 村人 1 人あたりの支度の数
+    chores: int = 7                    # 村人 1 人あたりの支度の数（shared_work が False のとき）
     pick_seconds: float = 4.0          # 品を用意するのにかかる時間
     drop_seconds: float = 3.0          # 品を納めるのにかかる時間
     inherit_chores: bool = True        # crows が False のとき：欠けた村人の残りの支度を、次の朝に生きている村人へ分ける。False なら消える
@@ -93,13 +99,29 @@ class Config:
     # ── 人間がいる試合の待ち時間（秒）。ヘッドレスでは使わない ──
     human_speak_seconds: float = 75.0
     human_vote_seconds: float = 45.0
+    human_plan_seconds: float = 60.0   # 朝 1：案を作る
+    human_plan_vote_seconds: float = 40.0   # 朝 2：案に投票する
+    human_runoff_seconds: float = 20.0      # 朝 2：同数のときの決選投票
+    human_report_seconds: float = 40.0      # 日没 1：申告する
 
     @property
     def day_ticks(self) -> int:
         return round(self.day_seconds * TPS)
 
+    @property
+    def planning(self) -> bool:
+        return self.shared_work and self.plan
+
+    @property
+    def reporting(self) -> bool:
+        return self.shared_work and self.report
+
+    def work_plan(self) -> list[int]:
+        """日ごとに出す仕事の数（人数に合わせたもの）"""
+        return [max(1, round(n * self.players / 8)) if n else 0 for n in self.work_by_day]
+
     def to_dict(self) -> dict:
-        return dataclasses.asdict(self)
+        return {**dataclasses.asdict(self), "work_by_day": list(self.work_by_day)}
 
     def check(self) -> "Config":
         """遊べない設定なら ValueError"""
@@ -111,6 +133,8 @@ class Config:
             raise ValueError("day_seconds は 20 以上")
         if self.chores < 1:
             raise ValueError("chores は 1 以上")
+        if self.shared_work and (not self.work_by_day or min(self.work_by_day) < 0 or not self.work_by_day[0]):
+            raise ValueError("work_by_day は 0 以上の数の並びで、1 日目は 1 以上")
         for f in dataclasses.fields(self):
             v = getattr(self, f.name)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and v < 0:
@@ -123,6 +147,9 @@ _TYPES = typing.get_type_hints(Config)
 
 def _coerce(key: str, value: Any) -> Any:
     kind = _TYPES[key]
+    if kind == tuple[int, ...]:                       # 「35,25,20」か [35, 25, 20]
+        parts = value.split(",") if isinstance(value, str) else [value] if isinstance(value, (int, float)) else list(value)
+        return tuple(_int(key, x) for x in parts if str(x).strip())
     if kind is bool:
         if isinstance(value, bool):
             return value
@@ -132,11 +159,13 @@ def _coerce(key: str, value: Any) -> Any:
         if s in ("0", "false", "no", "off"):
             return False
         raise ValueError(f"{key} は true か false（{value!r}）")
-    if kind is int:
-        if isinstance(value, float) and not value.is_integer():
-            raise ValueError(f"{key} は整数（{value!r}）")
-        return int(value)
-    return float(value)
+    return _int(key, value) if kind is int else float(value)
+
+
+def _int(key: str, value: Any) -> int:
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"{key} は整数（{value!r}）")
+    return int(value)
 
 
 def make_config(values: Optional[dict] = None, base: Optional[Config] = None) -> Config:

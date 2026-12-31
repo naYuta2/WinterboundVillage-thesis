@@ -136,6 +136,10 @@ def _suspicion(c: dict, tone: str, me: str) -> str:
         return p(f"帳簿では{c['item']}は{c['n']}つです。{x}が納めたという話と数が合いません。",
                  f"帳簿の{c['item']}は{c['n']}つだよ。{x}が納めたって話、数が合わなくない？",
                  f"帳簿の{c['item']}は{c['n']}つだ。{x}の話と数が合わん。")
+    if why == "toss":                                       # 品を破棄するところを見た
+        return p(f"{hm(c['t'])}、{x}が{c['place']}で{c['item']}を捨てるのを見ました。{x}が気になります。",
+                 f"{hm(c['t'])}に{c['place']}で、{x}が{c['item']}を捨てるのを見たよ。{x}が怪しいと思う。",
+                 f"{hm(c['t'])}、{x}は{c['place']}で{c['item']}を捨てていた。怪しい。")
     if why == "gap":
         return p(f"{x}の話には{hm(c['t'])}のことが抜けています。", f"{x}の話、{hm(c['t'])}のことが抜けてるよね。", f"{x}、{hm(c['t'])}の話が抜けているぞ。")
     if why == "accuser":                                    # 自分を名指しした相手への反論

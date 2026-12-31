@@ -6,13 +6,13 @@ import pytest
 from fuyugomori.config import make_config
 from fuyugomori.game import Command, Game
 
-from .conftest import put, run, to_beast
+from .conftest import put, run, to_beast, V1
 
 PLAZA = (31.0, 21.0)
 
 
 def test_one_unit_is_one_body_and_default_sight():
-    c = make_config({})
+    c = make_config(V1)
     assert (c.sight_villager, c.sight_wolf) == (5, 8)
 
 
@@ -268,11 +268,11 @@ def test_talk_reaches_only_nearby(make_game):
 @pytest.mark.parametrize("bad", [{"players": 4, "wolves": 2}, {"players": 13}, {"wolves": 0}, {"day_seconds": 5}, {"なぞ": 1}])
 def test_unplayable_settings_are_refused(bad):
     with pytest.raises(ValueError):
-        make_config(bad)
+        make_config({**V1, **bad})
 
 
 def test_same_seed_same_roles():
-    c = make_config({})
+    c = make_config(V1)
     a, b = Game(c, seed=7), Game(c, seed=7)
     assert {n: p.role for n, p in a.players.items()} == {n: p.role for n, p in b.players.items()}
     assert [c.kind.item for p in a.players.values() for c in p.chores] == [c.kind.item for p in b.players.values() for c in p.chores]

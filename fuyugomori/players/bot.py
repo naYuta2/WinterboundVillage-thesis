@@ -3,6 +3,7 @@
 支度の時間の動き：
 - 村人：近い支度から片づける。人が襲われるのを見たら、会う人に伝えながら支度を続け、日没の寄り合いで話す
   （昼に鐘を鳴らせるルールなら、亡骸か襲うところを見たら鐘へ走る。狼を見たら、まず逃げる）。支度が終わったら見回る
+- 村全体で仕事を分け合うときは、自分の分担が終わったら、残っている品を探して手伝う。人狼は、人の見ていない所で品を破棄してさぼることがある
 - 人狼：支度のふりをしながら獲物を探す。村人が一人きりのときに近づいて襲い、その場を離れて、また支度のふりに戻る。
   狼に変わるルール（beast_form）なら、相手から見えない距離で狼になって襲い、人目のない所で人に戻る
 寄り合いでの話は mind.py。
@@ -16,17 +17,21 @@ from typing import TYPE_CHECKING, Optional
 
 from ..config import TPS
 from ..game import CHORES, Chore, Command
-from ..meeting import Speech
+from ..meeting import Report, blank
 from ..village import Spot
 from ..words import TONES
 from .base import Controller, Person, View, Walker
 from .crow import BotCrow
 from .mind import Mind, WolfMind
+from .planner import Planner
 
 if TYPE_CHECKING:
     from ..meeting import Answer, Ask, Meeting
 
 
+HONEST = 0.35           # 人狼：その日はさぼらずに、分担をすべて運ぶ割合
+SLACK = 0.75            # 人狼：さぼる日に、品を 1 つずつ破棄しようとする割合
+CLAIM = 0.85            # 人狼：破棄した品を、運んだと申告する割合
 PATIENCE = 0.4          # 人狼：襲えるようになってから動き出すまでの長さの上限（1 日の長さに対する割合。日没まで集まらないので、急がなくてよい）
 
 
@@ -55,6 +60,11 @@ class Bot(Controller):
         self._patience = 0.0
         self._hungry = 0
         self.crow = BotCrow(view, self.rng)
+        self.planner = Planner(view, self.rng, self.tone, self.mind)
+        self._slack = False                               # 人狼：今日はさぼるか
+        self._toss: dict[str, bool] = {}                  # 人狼：手に取った品を破棄するつもりか（支度の id → 破棄する）
+        self._tossed: dict[str, tuple[str, int]] = {}     # 人狼：破棄した分担（支度の id → 品と、その tick）
+        self._picked = 0
 
     # ── 支度の時間 ──
     def act(self) -> Command:
@@ -67,6 +77,7 @@ class Bot(Controller):
             self._patrol_until = 0
             self._wake = v.tick + self.rng.randrange(4, 50)
             self._report = self.rng.random() < 0.35       # 人狼：今日の獲物を自分で「見つける」か
+            self._slack, self._toss, self._tossed = v.is_wolf and self.rng.random() >= HONEST, {}, {}
             self._patience = self.rng.uniform(0, 12 if v.cfg.day_bell else v.cfg.day_seconds * PATIENCE)      # 人狼：襲えるようになってから、動き出すまでの秒
         if v.tick < self._wake:
             return Command()
@@ -158,22 +169,48 @@ class Bot(Controller):
         me, village = self.view.me, self.view.village
         if me.carry:
             return me.carry, village.stations[me.carry.kind.dst]
+        if self.view.cfg.shared_work:
+            return self._next_shared()
         todo = [(village.distance(me.x, me.y, s.x, s.y), c.id, c, s) for c in me.chores if c.stage == "todo"
                 for s in [village.stations[c.kind.src]]]
         return min(todo, key=lambda r: r[:2])[2:] if todo else None
 
+    def _next_shared(self) -> Optional[tuple[Chore, Spot]]:
+        """村全体の仕事：近い分担から片づけ、終わったら、残っていそうな品を近い順に見に行く"""
+        v, me, st = self.view, self.view.me, self.view.village.stations
+        far = lambda s: v.village.distance(me.x, me.y, s.x, s.y)                          # noqa: E731
+        todo = [(far(st[c.kind.src]), c.id, c) for c in me.chores if c.stage == "todo" and c.id not in self._tossed]
+        if not todo:
+            todo = [(far(st[CHORES[x].src]) - (10 if v.known_left(x) else 0), x, Chore(f"help-{x}", CHORES[x], v.name, helping=True)) for x in v.helpable()]
+        if not todo:
+            return None
+        c = min(todo, key=lambda r: r[:2])[2]
+        return c, st[c.kind.src]
+
     def _work(self) -> Command:
-        me = self.view.me
+        v, me = self.view, self.view.me
         if me.work:
             return Command()
+        if self._slack and me.carry and self._should_toss(me.carry):
+            self._tossed[me.carry.id] = (me.carry.kind.item, v.tick)
+            return Command(act="discard")
         job = self._next_chore()
         if job is None:
             return self._patrol()
         chore, spot = job
+        target = chore.kind.item if v.cfg.shared_work else chore.id
         self._goto_spot(spot)
-        if self.view.doable(chore.id) and self.walker.arrived(me.x, me.y, 0.5):
-            return Command(act="work", target=chore.id)
+        if v.doable(target) and self.walker.arrived(me.x, me.y, 0.5):
+            self._picked = v.tick
+            return Command(act="work", target=target)
         return self._walk()
+
+    def _should_toss(self, c: Chore) -> bool:
+        """人狼：この品を今ここで破棄するか。持っている所を見せながら少し歩き、誰もいなくなってから捨てる"""
+        if c.id not in self._toss:
+            self._toss[c.id] = not c.helping and self.rng.random() < SLACK
+        v = self.view
+        return self._toss[c.id] and not v.people and v.tick - self._picked > 6 * TPS
 
     def _patrol(self) -> Command:
         """支度が終わったあとの見回り"""
@@ -312,10 +349,18 @@ class Bot(Controller):
 
     # ── 寄り合い ──
     def ask(self, ask: "Ask", meeting: "Meeting") -> None:
+        if ask.kind == "plan":                            # 朝の相談
+            self._answer = self.planner.propose(meeting)
+            return
+        if ask.kind in ("plan_vote", "runoff"):
+            self._answer = self.planner.choose(ask, meeting)
+            return
         self.hear(meeting)
         m = self.mind
         if ask.is_vote:
             self._answer = m.vote(ask)
+        elif ask.kind == "report":
+            self._answer = self._report_today()
         elif ask.kind == "testimony":
             self._answer = m.testimony()
         elif ask.kind == "discuss":
@@ -324,6 +369,16 @@ class Bot(Controller):
             self._answer = m.answer(ask.question)
         else:
             self._answer = m.defense()
+
+    def _report_today(self) -> Report:
+        """申告：村人は本当の数。人狼は、破棄した品も運んだことにすることがある"""
+        did = dict(self.view.carried_today)
+        claimed = [x for x in self._tossed.values() if self.rng.random() < CLAIM]
+        for item, _ in claimed:
+            did[item] = did.get(item, 0) + 1
+        if isinstance(self.mind, WolfMind):
+            self.mind.pretended = claimed
+        return Report(did, self.mind.testimony())
 
     def poll(self) -> tuple[bool, "Answer"]:
         if self._answer is None:
@@ -354,4 +409,4 @@ class Idle(Controller):
         self._ask = ask
 
     def poll(self):
-        return True, ("" if self._ask.is_vote else Speech())
+        return True, blank(self._ask)

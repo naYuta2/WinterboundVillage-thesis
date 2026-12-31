@@ -4,6 +4,8 @@ from fuyugomori.config import Config, make_config
 from fuyugomori.game import Command, Game
 from fuyugomori.village import Village
 
+V1 = {"shared_work": False}        # ver1 の決まり（一人ずつの支度・証言）
+
 
 @pytest.fixture(scope="session")
 def village() -> Village:
@@ -16,7 +18,7 @@ def make_game():
     def make(roles=None, **cfg) -> Game:
         roles = roles or {"アキラ": "wolf", "イツキ": "villager", "カエデ": "villager", "シオン": "villager"}
         wolves = sum(r == "wolf" for r in roles.values())
-        g = Game(make_config({"players": len(roles), "wolves": wolves, **cfg}), names=list(roles), roles=roles, seed=1)
+        g = Game(make_config({**V1, "players": len(roles), "wolves": wolves, **cfg}), names=list(roles), roles=roles, seed=1)
         g.start()
         return g
     return make

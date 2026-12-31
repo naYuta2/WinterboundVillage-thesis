@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
@@ -58,14 +59,64 @@ CHORES = {c.item: c for c in (
 )}
 
 
+SRC_LOOK = 2.2            # 品の残りが分かる、置き場所までの距離（ユニット）
+
+
 @dataclass
 class Chore:
     id: str
     kind: ChoreKind
     owner: str
-    stage: str = "todo"       # todo → carrying → done
-    fake: bool = False        # 人狼の「支度のふり」。帳簿に載らない
+    stage: str = "todo"       # todo → carrying → done。村全体の仕事では、ほかの人が先に納めてそろえば filled
+    fake: bool = False        # 人狼の「支度のふり」。帳簿に載らない（ver1 だけ）
     inherited_from: str = ""
+    helping: bool = False     # 自分の分担ではない品（手伝い）
+
+    @property
+    def over(self) -> bool:
+        return self.stage in ("done", "filled")
+
+
+Table = dict[str, list[str]]      # 分担の表：名前 → 任された品（同じ品が 2 つなら 2 回並ぶ）
+
+
+def in_order(items: Iterable[str]) -> list[str]:
+    """品を、いつも同じ順に並べる"""
+    rank = {k: i for i, k in enumerate(CHORES)}
+    return sorted(items, key=lambda x: rank[x])
+
+
+class Stock:
+    """村全体の仕事。日ごとに出す品と、今日のリストの残り。残りは、納めたときだけ減る"""
+
+    def __init__(self, amounts: list[int], rng: random.Random):
+        self.days = [self._draw(n, rng) for n in amounts]
+        self.total = sum(amounts)
+        self.today: dict[str, int] = {}        # 今日のリスト（前の日の残りも入っている）
+        self.left: dict[str, int] = {}         # そのうち、まだ納められていない数
+
+    @staticmethod
+    def _draw(n: int, rng: random.Random) -> dict[str, int]:
+        """n 個を、1 種類あたり 3 個くらいになるように品へ割り振る（数を突き合わせられるように、種類を散らしすぎない）"""
+        if n == 0:
+            return {}
+        k = min(len(CHORES), max(1, round(n / 3)))
+        kinds = rng.sample(list(CHORES), k)
+        out = {x: n // k + (i < n % k) for i, x in enumerate(kinds)}
+        for _ in range(k // 2):                # 数がそろいすぎないよう、少しずらす
+            a, b = rng.choice(kinds), rng.choice(kinds)
+            if a != b and out[a] > 1:
+                out[a], out[b] = out[a] - 1, out[b] + 1
+        return {x: out[x] for x in in_order(out)}
+
+    def open(self, day: int) -> None:
+        """朝：残っている分に、今日の分を足す"""
+        rest = Counter(self.left) + Counter(self.days[day - 1] if day <= len(self.days) else {})
+        self.today = {x: rest[x] for x in in_order(rest)}
+        self.left = dict(self.today)
+
+    def units(self) -> list[str]:
+        return [x for x, n in self.today.items() for _ in range(n)]
 
 
 @dataclass
@@ -83,8 +134,8 @@ class Command:
     """1 tick ぶんの操作。mx・my は動く向き（長さ 1 まで）"""
     mx: float = 0.0
     my: float = 0.0
-    act: str = ""             # work（作業）・ring（鐘。day_bell のときだけ）・attack（襲う）・change（狼になる／人に戻る。beast_form のときだけ）・caw（カラスが鳴く）
-    target: str = ""          # work なら支度の id（省略すると、その場でできるもの）
+    act: str = ""             # work（作業）・discard（持っている品を破棄する。村全体の仕事のときだけ）・ring（鐘。day_bell のときだけ）・attack（襲う）・change（狼になる／人に戻る。beast_form のときだけ）・caw（カラスが鳴く）
+    target: str = ""          # work なら支度の id か品の名前（省略すると、その場でできるもの）
     say: str = ""             # 立ち話
     nudge: bool = False       # 止まる位置の端数を詰めるだけの動き（向きも足跡も変えない。人間の操作だけが使う）
 
@@ -182,7 +233,7 @@ class Game:
         self.day = 0
         self.day_start = 0
         self._days: list[tuple[int, int]] = []        # (何日目, その朝の tick)
-        self.phase = "ready"          # ready → day ⇄ meeting → over
+        self.phase = "ready"          # ready → (plan →) day → meeting → (plan →) day …  → over
         self.winner: Optional[str] = None      # villager / wolf / ""（打ち切り）
         self.win_reason = ""
         self.bodies: list[Body] = []
@@ -197,8 +248,17 @@ class Game:
         self.meeting_no = 0
         self.call: Optional[dict] = None       # 今の寄り合いが開かれたわけ
         self._ledger_from = 0
-        self._deal_chores()
-        self.total_chores = sum(len(p.chores) for p in self.villagers())
+        self.stock: Optional[Stock] = None     # 村全体の仕事（shared_work のとき）
+        self.draft: Table = {}                 # 今朝の初期案（くじで配った分担）
+        self.allotment: Table = {}             # 今日の分担（決まったもの）
+        if cfg.shared_work:
+            self._lots = random.Random(f"work:{seed}")
+            self.stock = Stock(cfg.work_plan(), self._lots)
+            self._sources = [(x, self.village.stations[c.src]) for x, c in CHORES.items()]
+            self.total_chores = self.stock.total
+        else:
+            self._deal_chores()
+            self.total_chores = sum(len(p.chores) for p in self.villagers())
         self.memories = {n: Memory(self, p) for n, p in self.players.items()}
 
     # ── 配役と支度 ──
@@ -331,11 +391,101 @@ class Game:
             p = self.players[n]
             x, y = self.village.center("集会所") if "集会所" in self.village.places else seats[0]
             p.x, p.y, p.angle, p.work, p.seen = x - 3 + p.index % 7, y - 1.5, math.pi / 2, None, Seen()
-        handed = self._hand_over() if self.cfg.inherit_chores and not self.cfg.crows else {}
-        self.emit("dawn", alive=self.alive(), handed=handed)
+        handed = self._hand_over() if self.cfg.inherit_chores and not self.cfg.crows and not self.stock else {}
+        if self.stock:
+            self._open_work()
+        self.emit("dawn", alive=self.alive(), handed=handed, **({"work": dict(self.stock.today), "draft": self.draft} if self.stock else {}))
         self._look()
         for n in self.active():
             self.memories[n].on_dawn(handed)
+        if self.stock:
+            if self.cfg.planning and self.stock.today:
+                self.phase = "plan"                           # 分担が決まるまで、時計は止まる（council.py）
+            else:
+                self.allot(self.draft, "draft")
+
+    # ── 村全体の仕事 ──
+    def _open_work(self) -> None:
+        """朝：今日のリストを出し、くじで生きている人に 1 個ずつ割り振る（初期案）"""
+        self.stock.open(self.day)
+        people = self.alive()
+        table: Table = {n: [] for n in people}
+        for x in self.stock.units():
+            table[self._lots.choice(people)].append(x)
+        self.draft, self.allotment = table, {}
+        for p in self.players.values():
+            p.chores, p.carry = [], None
+
+    def allot(self, table: Table, how: str, by: Iterable[str] = ()) -> None:
+        """今日の分担を決めて、昼を始める。how は決まり方（vote・runoff・lot・draft）、by は案を出した人"""
+        self.allotment = {n: in_order(table.get(n, [])) for n in self.alive()}
+        no = 0
+        for n, items in self.allotment.items():
+            p = self.players[n]
+            p.chores = []
+            for x in items:
+                no += 1
+                p.chores.append(Chore(f"d{self.day}-{no}", CHORES[x], n))
+        self.phase = "day"
+        self.emit("allot", how=how, by=list(by), table=self.allotment)
+        for n in self.active():
+            self.memories[n].on_allot(how, list(by), self.allotment)
+
+    def can_help(self, p: Player) -> bool:
+        """自分の分担が終わっていて、ほかの人の分も運べるか（カラスは、いつでも）"""
+        return p.crow or all(c.over for c in p.chores)
+
+    def takeable(self, p: Player, item: str) -> Optional[Chore]:
+        """p が今、item を手に取れるなら、その仕事"""
+        if not self.stock or self.stock.left.get(item, 0) <= 0:
+            return None
+        own = next((c for c in p.chores if c.kind.item == item and c.stage == "todo"), None)
+        if own or not self.can_help(p):
+            return own
+        return Chore(f"help-{item}", CHORES[item], p.name, helping=True)
+
+    def left_near(self, p: Player) -> dict[str, int]:
+        """置き場所のそばにいるとき、そこで分かる品の残り（今日のリストにあるものだけ）"""
+        if not self.stock:
+            return {}
+        return {x: self.stock.left[x] for x, s in self._sources
+                if x in self.stock.left and math.hypot(p.x - s.x, p.y - s.y) <= SRC_LOOK}
+
+    def _filled(self, item: str) -> None:
+        """必要な数がそろった：運んでいる途中の品は手から消え、残っていた分担も終わった扱いになる"""
+        held, freed = [], []
+        for n in self.active():
+            p = self.players[n]
+            if p.carry and p.carry.kind.item == item or p.work and p.work.chore and p.work.chore.kind.item == item:
+                p.carry = p.work = None
+                held.append(n)
+            rest = [c for c in p.chores if c.kind.item == item and not c.over]
+            for c in rest:
+                c.stage = "filled"
+            if rest and p.alive:
+                freed.append(n)
+        self.emit("filled", item=item, held=held, freed=freed)
+        for n in self.active():
+            if n in held or n in freed:
+                self.memories[n].on_filled(item, n in held)
+
+    def _discard(self, p: Player) -> None:
+        """持っている品を破棄する。残りの数は変わらず、また取りに行ける"""
+        if not self.stock or not p.carry:
+            return
+        c, p.carry, p.work = p.carry, None, None
+        if c.stage == "carrying":
+            c.stage = "todo"
+        saw = self.watchers(p.name) if p.alive else []
+        self.emit("discard", who=p.name, item=c.kind.item, place=self.place(p), witnesses=saw, **self._xy(p), **({"crow": True} if p.crow else {}))
+        self.memories[p.name].on_discard(p.name, c.kind.item, self.place(p))
+        for w in saw:
+            self.memories[w].on_discard(p.name, c.kind.item, self.place(p))
+
+    def carried_today(self, name: str) -> dict[str, int]:
+        """その人が今日、生きているあいだに納めた数"""
+        got = Counter(d["item"] for d in self.deliveries if d["tick"] > self._ledger_from and d["who"] == name and not d["crow"])
+        return {x: got[x] for x in in_order(got)}
 
     def _hand_over(self) -> dict[str, list[str]]:
         """欠けた村人の残りの支度を、残りの少ない人から順に分ける"""
@@ -429,6 +579,8 @@ class Game:
             return
         if c.act == "work":
             self._start_work(p, c.target)
+        elif c.act == "discard":
+            self._discard(p)
         elif c.act == "ring":
             self._start_ring(p)
         elif c.act == "change":
@@ -461,6 +613,8 @@ class Game:
             p.y = min(max(p.y + c.my / d * v, 0.5), self.village.h - 0.5)
         if c.act == "work":
             self._start_work(p, c.target)
+        elif c.act == "discard":
+            self._discard(p)
         elif c.act == "caw":
             self._caw(p)
         if p.work:
@@ -522,6 +676,13 @@ class Game:
         if p.carry:
             s = self.village.stations[p.carry.kind.dst]
             return ("drop", p.carry, s) if self.near(p, s) else None
+        if self.stock:
+            own = next((c.kind.item for c in p.chores if c.id == target), target)      # 支度の id でも、品の名前でもよい
+            here = [(math.hypot(p.x - s.x, p.y - s.y), x, s) for x, s in self._sources if (not own or x == own) and self.near(p, s)]
+            for _, x, s in sorted(here, key=lambda h: h[0]):
+                if c := self.takeable(p, x):
+                    return "pick", c, s
+            return None
         for c in p.chores:
             if c.stage == "todo" and (not target or target in (c.id, c.kind.item)):
                 s = self.village.stations[c.kind.src]
@@ -555,9 +716,14 @@ class Game:
             c.stage, p.carry = "done", None
             if not c.fake:
                 self.deliveries.append({"tick": self.tick, "who": p.name, "item": c.kind.item, "crow": p.crow})
-        self.emit(w.kind, who=p.name, item=c.kind.item, place=w.spot.place, fake=c.fake, **({"crow": True} if p.crow else {}))
+        self.emit(w.kind, who=p.name, item=c.kind.item, place=w.spot.place, fake=c.fake, **({"crow": True} if p.crow else {}), **({"helping": True} if c.helping else {}))
         self.memories[p.name].on_chore(w.kind, c)
-        if p.is_wolf and all(x.stage == "done" for x in p.chores):
+        if self.stock:
+            if w.kind == "drop":
+                self.stock.left[c.kind.item] -= 1
+                if self.stock.left[c.kind.item] == 0:
+                    self._filled(c.kind.item)
+        elif p.is_wolf and all(x.stage == "done" for x in p.chores):
             for x in p.chores:                           # ふりをする支度が尽きないように、また最初から
                 x.stage = "todo"
         self._check_win()
@@ -566,10 +732,11 @@ class Game:
         return len(self.deliveries), self.total_chores
 
     def ledger_counts(self) -> dict[str, int]:
-        """前の寄り合いのあと（＝今日）に、生きている人が納めた品の数。誰が納めたかは載らない"""
+        """前の寄り合いのあと（＝今日）に納められた品の数。誰が納めたかは載らない。
+        ver1 では生きている人の分だけ。村全体の仕事では、カラスの分も混ぜた合計だけにする（余りがカラスの分かどうかは、話し合いで推し量る）"""
         out: dict[str, int] = {}
         for d in self.deliveries:
-            if d["tick"] > self._ledger_from and not d["crow"]:
+            if d["tick"] > self._ledger_from and (self.stock or not d["crow"]):
                 out[d["item"]] = out.get(d["item"], 0) + 1
         return out
 
@@ -629,7 +796,7 @@ class Game:
         rec = {"killer": p.name, "victim": victim, "place": body.place, "witnesses": saw_kill}
         self.kills.append({"tick": self.tick, "day": self.day, **rec, **self._xy(q)})
         self.emit("kill", **rec, **self._xy(q))
-        if not self.cfg.inherit_chores and not self.cfg.crows:
+        if not self.cfg.inherit_chores and not self.cfg.crows and not self.stock:
             self.total_chores -= sum(c.stage != "done" for c in q.chores)
         self.memories[p.name].on_kill(victim)
         if not self.cfg.beast_form:                      # 人の姿のまま襲うので、見た人には誰がやったか分かる
@@ -713,17 +880,21 @@ class Game:
             p.work = None
             if p.form != "human":                        # 鐘の音で人の姿に戻る（誰にも見られない）
                 self._be_human(p)
+            if self.stock and p.carry:                   # 日が暮れたら、手は空になる
+                self.memories[n].on_lost(p.carry.kind.item)
+                self.emit("lost", who=n, item=p.carry.kind.item)
+                p.carry.stage, p.carry = "todo", None
         self.phase = "meeting"
         self.meeting_no += 1
         missing = [n for n, p in self.players.items() if not p.alive and n not in self.known_dead and n not in self.exiled]
         could = self.cfg.caw_same_day or bool(self.known_dead or self.exiled)      # 今日、鳴けるカラスがいたかもしれないか（前の日までに誰かが欠けていたか。全員が知っている）
-        self.known_dead += missing
         done, total = self.progress()
         said = self.caws.get(True) or self.caws.get(False)    # 鳴きまねがあった日は、そちらが本物の代わりになる
         self.call = {
             "no": self.meeting_no, "day": self.day, "clock": self.clock(), "tick": self.tick, "reason": reason,
             "caller": caller, "bell": bell.place if bell else "", "missing": missing,
-            "ledger": self.ledger_counts() if self.cfg.ledger else None, "crow_goods": self.crow_goods() if self.cfg.crows else None, "done": done, "total": total,
+            "ledger": self.ledger_counts() if self.cfg.ledger else None, "crow_goods": self.crow_goods() if self.cfg.crows and not self.stock else None, "done": done, "total": total,
+            **({"work": dict(self.stock.today), "allotment": self.allotment} if self.stock else {}),
             "caw": {k: said[k] for k in ("area", "band")} if said else {} if self.cfg.crows and self.cfg.crow_caw and could else None,
             "bodies": [{"victim": b.victim, "place": b.place} for b in self.bodies] if self.cfg.announce_body_place else [],
         }
@@ -731,6 +902,12 @@ class Game:
                   body_seen_by={b.victim: [n for n in self.alive() if any(
                       e["kind"] == "body" and e["what"] == b.victim for e in self.players[n].evidence)] for b in self.bodies},
                   **({"caw_by": said["who"], "caw_mimic": said["mimic"]} if said else {}))
+        if not self.cfg.reporting:                       # 申告があるときは、書き終わるまで点呼をしない（meeting.py が呼ぶ）
+            self.roll_call()
+
+    def roll_call(self) -> None:
+        """点呼と帳簿：誰が欠けたかと、納められた数が、全員に知れる"""
+        self.known_dead += self.call["missing"]
         for n in self.active():
             self.memories[n].on_meeting(self.call)
 
@@ -744,7 +921,7 @@ class Game:
             if p.carry:
                 p.carry.stage, p.carry = "todo", None
             self.exiled[exiled] = p.role
-            if not self.cfg.inherit_chores and not self.cfg.crows and not p.is_wolf:
+            if not self.cfg.inherit_chores and not self.cfg.crows and not p.is_wolf and not self.stock:
                 self.total_chores -= sum(c.stage != "done" for c in p.chores)
         self.emit("exile", who=exiled or "", role=self.players[exiled].role if exiled else "")
         for n in self.players:

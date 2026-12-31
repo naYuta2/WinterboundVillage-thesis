@@ -1,6 +1,8 @@
 """寄り合い（会議）の進行。
 
-    証言   全員が 1 回ずつ話す（鐘を鳴らした人が最初。あとはくじ）
+    申告   今日運んだ数を、全員が同時に書く。書き終わってから、点呼と帳簿と並べて見せる（村全体で仕事を分け合うとき）。
+           添えたひとことが、それぞれの最初の発言になる
+    証言   全員が 1 回ずつ話す（鐘を鳴らした人が最初。あとはくじ）。申告がないときだけ
     議論   番を回す。話すことがなければ見送れる。名指しで問われた人は、その場で答える
     指名   追放したい人に全員が同時に投票する（棄権もできる）
     弁明   票を集めた人が、最後に一度だけ話す
@@ -17,17 +19,20 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generator, Optional, Union
 
+from .memory import tally
+
 if TYPE_CHECKING:
     from .game import Game
 
 SPEAK = ("testimony", "discuss", "answer", "defense")
-VOTE = ("nominate", "verdict")
-STAGE_JA = {"testimony": "証言", "discuss": "議論", "nominate": "指名", "defense": "弁明", "verdict": "決選", "done": "終わり"}
+VOTE = ("nominate", "verdict", "plan_vote", "runoff")      # 後ろの 2 つは、朝の相談（council.py）
+STAGE_JA = {"report": "申告", "testimony": "証言", "discuss": "議論", "nominate": "指名", "defense": "弁明", "verdict": "決選", "done": "終わり",
+            "plan": "案", "plan_vote": "投票", "runoff": "決選投票"}
 
 
 @dataclass
 class Ask:
-    """ある人への問い。speak（話す）か vote（選ぶ）"""
+    """ある人への問い。話す・選ぶ（is_vote）・分担の案を出す（plan）・運んだ数を申告する（report）"""
     who: str
     kind: str
     question: Optional["Line"] = None      # answer のとき、答える相手の発言
@@ -46,6 +51,21 @@ class Speech:
     to: str = ""                                       # 問いかける相手（議論のときだけ）
     claims: Optional[list[dict]] = None                # 発言を主張に分けたもの（ボットだけが付ける。words.py）
     private: dict[str, Any] = field(default_factory=dict)   # 記録にだけ残すもの（考え・どの嘘か・LLM の失敗など）
+
+
+@dataclass
+class Proposal:
+    """朝の案。moves は初期案から動かす品 {"item", "from", "to"}。空なら、案を出さない"""
+    moves: list[dict] = field(default_factory=list)
+    say: str = ""
+    private: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Report:
+    """日没の申告。did は品ごとの数。None なら申告しなかった（時間切れや LLM の失敗）"""
+    did: Optional[dict[str, int]] = None
+    speech: Speech = field(default_factory=Speech)     # 添えるひとこと
 
 
 @dataclass
@@ -68,23 +88,25 @@ class Ballot:
     top: list[str]                                     # 残った人（指名なら弁明へ、決選なら追放）
 
 
-Answer = Union[Speech, str, None]
+Answer = Union[Speech, Proposal, Report, str, None]
 
 
-class Meeting:
-    def __init__(self, game: "Game"):
+def blank(ask: Ask) -> Answer:
+    """答えがなかったときの答え（棄権・見送り・案なし・申告なし）"""
+    return "" if ask.is_vote else Proposal() if ask.kind == "plan" else Report() if ask.kind == "report" else Speech()
+
+
+class Gathering:
+    """問いを出して、答えがそろったら先へ進む仕組み（寄り合いと、朝の相談で使う）"""
+
+    def __init__(self, game: "Game", stage: str, rng: random.Random):
         self.g = game
-        self.no = game.meeting_no
-        self.call = game.call
         self.alive = game.alive()
-        self.rng = random.Random(f"meeting:{game.seed}:{self.no}")
-        self.stage = "testimony"
+        self.rng = rng
+        self.stage = stage
         self.lines: list[Line] = []
         self.ballots: list[Ballot] = []
-        self.accused: list[str] = []
-        self.exiled = ""
         self.done = False
-        self.hands: list[str] = []                     # 議論で、次に話したいと手を挙げた人
         self.asks: dict[str, Ask] = {}
         self._answers: dict[str, Answer] = {}
         self._ask_id = 0
@@ -99,8 +121,8 @@ class Meeting:
             return
         if ask.is_vote:
             value = value if isinstance(value, str) and value in ask.options else ""
-        elif not isinstance(value, Speech):
-            value = Speech()
+        elif type(value) is not type(blank(ask)):
+            value = blank(ask)
         self._answers[who] = value
         if self.asks:
             return
@@ -110,17 +132,32 @@ class Meeting:
         except StopIteration:
             self.done, self.stage = True, "done"
 
-    def raise_hand(self, who: str) -> bool:
-        if self.stage != "discuss" or who not in self.alive or who in self.hands or who in self.asks:
-            return False
-        self.hands.append(who)
-        return True
-
     def _post(self, asks: list[Ask]) -> None:
         for a in asks:
             self._ask_id += 1
             a.id = self._ask_id
         self.asks = {a.who: a for a in asks}
+
+    def _run(self) -> Generator[list[Ask], dict[str, Answer], None]:
+        raise NotImplementedError
+
+
+class Meeting(Gathering):
+    def __init__(self, game: "Game"):
+        self.no = game.meeting_no
+        self.call = game.call
+        self.accused: list[str] = []
+        self.exiled = ""
+        self.hands: list[str] = []                     # 議論で、次に話したいと手を挙げた人
+        self.reports: dict[str, Optional[dict[str, int]]] = {}      # 申告：名前 → 品ごとの数（None は申告なし）
+        self.called = not game.cfg.reporting           # 点呼と帳簿が読み上げられたか（申告があるときは、書き終わってから）
+        super().__init__(game, "report" if game.cfg.reporting else "testimony", random.Random(f"meeting:{game.seed}:{game.meeting_no}"))
+
+    def raise_hand(self, who: str) -> bool:
+        if self.stage != "discuss" or who not in self.alive or who in self.hands or who in self.asks:
+            return False
+        self.hands.append(who)
+        return True
 
     # ── 進行 ──
     def _run(self) -> Generator[list[Ask], dict[str, Answer], None]:
@@ -130,9 +167,18 @@ class Meeting:
         if caller in order:
             order.remove(caller)
             order.insert(0, caller)
-        for who in order:
-            got = yield [Ask(who, "testimony")]
-            self._say(who, "testimony", got[who])
+        if self.g.cfg.reporting:
+            got = yield [Ask(n, "report") for n in self.alive]
+            for who in order:
+                self._declare(who, got[who])
+            self.g.roll_call()
+            self.called = True
+            for who in order:
+                self._say(who, "report", got[who].speech)
+        else:
+            for who in order:
+                got = yield [Ask(who, "testimony")]
+                self._say(who, "testimony", got[who])
 
         self.stage = "discuss"
         yield from self._discussion()
@@ -178,6 +224,18 @@ class Meeting:
             if not spoke:
                 return
 
+    def _declare(self, who: str, r: Answer) -> None:
+        """申告を受け取る。今日のリストにない品は外し、数はリストの数までにする"""
+        assert isinstance(r, Report)
+        today, did = self.call["work"], None
+        if r.did is not None:
+            did = {x: min(n, int(r.did.get(x) or 0)) for x, n in today.items() if int(r.did.get(x) or 0) > 0}
+        actual = self.g.carried_today(who)
+        self.reports[who] = did
+        private = r.speech.private
+        self.g.emit("report", meeting=self.no, who=who, did=did, actual=actual, **({"private": private} if private else {}))
+        self.g.memories[who].on_report(did, actual)
+
     def _options(self, who: str, among: list[str]) -> tuple[str, ...]:
         return tuple(n for n in among if n != who) + ("",)
 
@@ -214,17 +272,47 @@ class Meeting:
         why = f"{c['caller']}が{c['bell']}の鐘を鳴らした" if c["reason"] == "bell" else "日が暮れて集まった"
         return f"寄り合い{c['no']}（{c['day']}日目 {c['clock']}。{why}）"
 
+    def table(self) -> list[dict]:
+        """品ごとの、今日のリスト・朝の分担・申告・帳簿の数（村全体で仕事を分け合うとき。点呼が済むまでは空）"""
+        c = self.call
+        if "work" not in c or not self.called:
+            return []
+        rows = []
+        for x, n in c["work"].items():
+            did = {who: d[x] for who, d in self.reports.items() if d and d.get(x)}
+            rows.append({"item": x, "need": n, "plan": {who: items.count(x) for who, items in c["allotment"].items() if x in items},
+                         "did": did, "got": None if c["ledger"] is None else c["ledger"].get(x, 0)})
+        return rows
+
+    @staticmethod
+    def _row_text(r: dict, reporting: bool) -> str:
+        said = sum(r["did"].values())
+        parts = [f"今日のリストは {r['need']}", f"朝の分担は{tally(r['plan'])}"]
+        if reporting:
+            parts.append(f"申告は{tally(r['did'])}")
+            if r["got"] is not None and said != r["got"]:
+                parts.append(f"申告のほうが {said - r['got']} つ多い" if said > r["got"] else f"帳簿のほうが {r['got'] - said} つ多い")
+        return (f"{r['item']} {r['got']}" if r["got"] is not None else r["item"]) + f"（{'、'.join(parts)}）"
+
     def facts(self) -> list[str]:
         """始めに全員へ読み上げられること"""
         c = self.call
+        if not self.called:
+            return []
         out = [f"点呼：{'と'.join(c['missing'])}が死んでいた" if c["missing"] else "点呼：欠けた人はいない"]
         out += [f"{b['victim']}の亡骸は{b['place']}にあった" for b in c["bodies"]]
-        if c["ledger"] is not None:
+        if "work" in c:
+            rep = self.g.cfg.reporting
+            out += [f"{'帳簿' if r['got'] is not None else '品'}：{self._row_text(r, rep)}" for r in self.table()]
+            quiet = [n for n, d in self.reports.items() if d is None]
+            if quiet:
+                out.append(f"申告しなかった人：{'、'.join(quiet)}")
+        elif c["ledger"] is not None:
             items = "、".join(f"{k}{v}" for k, v in c["ledger"].items()) or "なし"
             out.append(f"帳簿：今日納められた品は {items}" + (f"。ほかに、カラスが運んできた品が {c['crow_goods']} つ" if c["crow_goods"] else ""))
         if c["caw"] is not None:
             out.append(f"カラス：{c['caw']['band']}、{c['caw']['area']}のほうで鳴く声がした" if c["caw"] else "カラス：今日は鳴かなかった")
-        out.append(f"冬支度：村全体で {c['total']} のうち {c['done']} が済んだ")
+        out.append(f"村の仕事：全部で {c['total']} のうち {c['done']} が済んだ" if "work" in c else f"冬支度：村全体で {c['total']} のうち {c['done']} が済んだ")
         return out
 
     def transcript(self) -> str:

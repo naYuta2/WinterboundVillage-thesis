@@ -15,7 +15,7 @@ import random
 from collections import defaultdict
 from typing import TYPE_CHECKING, Iterable, Optional
 
-from ..game import BANDS
+from ..game import BANDS, CHORES
 from ..meeting import Speech
 from ..words import parse, speak
 from .base import View
@@ -91,8 +91,10 @@ class Mind:
     def open(self, meeting: "Meeting") -> None:
         """寄り合いの始め。前の日までの疑いは少し薄め、今日の自分の記録から見直す"""
         self._reset()
-        self.ledger = meeting.call["ledger"]
-        self._hear_caw(meeting.call["caw"])
+        self.ledger = self.caw = None
+        self.told_table = False
+        if meeting.called:                                    # 申告があるときは、書き終わるまで点呼も帳簿も聞けない
+            self._roll_call(meeting)
         for n in self.sus:
             self.sus[n] = self.prior + (self.sus[n] - self.prior) * 0.8
         for n in self.m.proven:
@@ -107,6 +109,8 @@ class Mind:
             elif e["kind"] == "heard":                       # 昼のうちに「襲うのを見た」と聞いた
                 for c in self._told_attacks(e):
                     self._hear(d["who"], c, None)
+            elif e["kind"] == "toss" and not d["mate"]:
+                self.reason(d["who"], 0.45, dict(k="sus", who=d["who"], why="toss", item=d["item"], place=d["where"], t=self.v.minutes_at(e["tick"])))
             elif e["kind"] == "beast" and not d["who"]:
                 t = self.v.minutes_at(e["tick"])
                 for n in self.others():
@@ -118,6 +122,31 @@ class Mind:
                 for n in self.others():
                     if any(p == d["where"] for _, _, p in self.sightings(n, t - 15 * sec, t - 2 * sec)):
                         self.reason(n, 0.2, dict(k="sus", who=n, why="trail", place=d["where"], t=t))
+
+    def _roll_call(self, meeting: "Meeting") -> None:
+        """点呼と帳簿が読み上げられた"""
+        self.told_table = True
+        self.ledger = meeting.call["ledger"]
+        self._hear_caw(meeting.call["caw"])
+        for r in meeting.table():
+            self._weigh(r)
+
+    def _weigh(self, r: dict) -> None:
+        """申告と帳簿の突き合わせ。カラスの分が混ざるので、余っていても誰も疑わない。足りなければ、申告した誰かが多く言っている"""
+        if r["got"] is None:
+            return
+        have = r["got"] - self.v.carried_today.get(r["item"], 0)
+        others = {n: k for n, k in r["did"].items() if n != self.v.name}
+        said = sum(others.values())
+        for n in others:
+            if said > have:
+                self.reason(n, 0.6 * (said - max(0, have)) / said, dict(k="sus", who=n, why="ledger", item=r["item"], n=r["got"]))
+            else:
+                self.bump(n, -0.03)
+        if r["got"] < r["need"]:                              # 分担より少ない申告：さぼったのかもしれない
+            for n, k in r["plan"].items():
+                if n != self.v.name and r["did"].get(n, 0) < k:
+                    self.bump(n, 0.03)
 
     def _hear_caw(self, caw: Optional[dict]) -> None:
         """読み上げられた鳴き声。その方面・時間帯に見かけた人を少し疑う（追放された人狼がいれば、鳴きまねかもしれないので半分に）"""
@@ -157,6 +186,8 @@ class Mind:
                     break
 
     def listen(self, meeting: "Meeting") -> None:
+        if meeting.called and not self.told_table:
+            self._roll_call(meeting)
         for line in meeting.lines[self.read:]:
             if line.who != self.v.name:
                 claims = line.claims
@@ -240,7 +271,7 @@ class Mind:
         if (by, item) in self.dids:
             return
         self.dids.append((by, item))
-        if self.ledger is None:
+        if self.ledger is None or self.v.cfg.shared_work:     # 村全体の仕事では、申告の表で突き合わせる（_weigh）
             return
         mine = sum(e["kind"] == "drop" and e["data"]["item"] == item for e in self.m.today())
         have = self.ledger.get(item, 0) - mine
@@ -480,6 +511,8 @@ class Mind:
 class WolfMind(Mind):
     """人狼のボット。誰が人狼かは知っているので、疑いの度合いは「村人から見てどう見えるか」の見積もりとして使う"""
 
+    pretended: list[tuple[str, int]] = []                     # 運んだことにすると決めた、破棄した品（品, その tick）
+
     def _reset(self) -> None:
         super()._reset()
         self.covers: dict[tuple, str] = {}
@@ -528,6 +561,11 @@ class WolfMind(Mind):
 
     def _path_claims(self, limit: int) -> list[dict]:
         rows = []
+        if self.v.cfg.shared_work:                            # 本当に運んだ分と、運んだことにする分
+            rows = [dict(k="did", item=e["data"]["item"], place=e["place"], t=self.v.minutes_at(e["tick"])) for e in self.m.today() if e["kind"] == "drop"]
+            for item, tick in self.pretended:
+                spot = self.v.village.stations[CHORES[item].dst]
+                rows.append(dict(k="did", item=item, place=spot.place, t=min(self.v.minutes_at(tick) + 30, 16 * 60), lie=True))
         for e in self.m.today():
             if e["kind"] != "fake_drop":
                 continue
