@@ -375,7 +375,7 @@ export class Scene {
     };
     const wolfish = n => this.roles[n] === 'wolf' || this.mates.includes(n);
     if (this.world && this.me) for (const s of [...this.world.stations, ...(this.cfg?.day_bell ? this.world.bells : [])])
-      if (near(s.x, s.y, this.me.x, this.me.y, 2.1)) { const [px, py] = this.toScreen(s.x, s.y + .72); c.font = `500 ${size - 1}px ${FONT}`; c.lineWidth = 3; c.strokeStyle = 'rgba(14,16,40,.75)'; c.strokeText(s.label, px, py); c.fillStyle = '#dfe3ff'; c.fillText(s.label, px, py); }
+      if (near(s.x, s.y, this.me.x, this.me.y, 2.1)) { const [px, py] = this.toScreen(s.x, s.y + .72); c.font = `500 ${size - 1}px ${FONT}`; c.lineWidth = 3; c.strokeStyle = 'rgba(14,16,40,.75)'; const n = this.left?.[s.id], text = n === undefined ? s.label : n ? `${s.label}（あと ${n}）` : `${s.label}（もうそろった）`; c.strokeText(text, px, py); c.fillStyle = n ? '#ffe08a' : '#dfe3ff'; c.fillText(text, px, py); }
     if (z > 9) {
       for (const [n, x, y] of this.bodies) tag(x, y, n + 'の亡骸', '#ff9c93', .5);
       for (const [n, e] of this.people) tag(e.x, e.y, n, wolfish(n) ? '#ff8f7d' : '#fff', e.work && this.mode === 'watch' ? 1.32 : .85);

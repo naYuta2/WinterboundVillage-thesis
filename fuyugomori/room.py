@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .config import Config, make_config
+from .council import DRAFT, Council
 from .game import CHORES, NAMES, ROLE_JA, VILLAGER, WIN_TEXT, WOLF
 from .meeting import STAGE_JA
 from .players.base import Controller, View
@@ -25,7 +26,7 @@ from .record import _lie_text, frame
 from .session import Session
 from .village import SOLID, OPAQUE, Village
 
-OPTIONS = ("players", "wolves", "day_seconds", "chores", "discussion_rounds", "defense", "field_talk", "day_bell", "kills_per_day", "beast_form", "beast_anonymous", "crows", "crow_caw", "caw_same_day", "crow_mimic",
+OPTIONS = ("players", "wolves", "day_seconds", "shared_work", "plan", "report", "chores", "discussion_rounds", "defense", "field_talk", "day_bell", "kills_per_day", "beast_form", "beast_anonymous", "crows", "crow_caw", "caw_same_day", "crow_mimic",
            "ledger", "reveal_role", "announce_body_place", "autopsy", "pawprints")
 REJOIN_SECONDS = 90
 ROLE_SECONDS = 9             # 試合の始めに、自分の役を読む間
@@ -256,6 +257,14 @@ class Room:
         if h := self._human(c):
             h.vote(msg.get("target", ""), msg.get("ask"))
 
+    def _on_plan(self, c: Client, msg: dict) -> None:
+        if h := self._human(c):
+            h.propose(msg.get("moves"), msg.get("say", ""), msg.get("ask"))
+
+    def _on_report(self, c: Client, msg: dict) -> None:
+        if h := self._human(c):
+            h.declare(msg.get("did"), msg.get("text", ""), msg.get("ask"))
+
     def _on_hand(self, c: Client, msg: dict) -> None:
         if self._human(c) and self.session.meeting:
             self.session.meeting.raise_hand(c.seat)
@@ -332,7 +341,7 @@ class Room:
                 del self.clients[c.id]
         self._ticks += 1
         if not self.paused:
-            for _ in range(self.speed if s.meeting is None and not any(self._alive_human()) else 1):
+            for _ in range(self.speed if s.talk is None and not any(self._alive_human()) else 1):
                 s.pump(self.wait_for_llm)
         for c in self.clients.values():
             if c.online:
@@ -358,6 +367,10 @@ class Room:
                 self._send(c.id, {"t": "talk", "who": e["who"], "text": e["text"], **({"x": e["x"], "y": e["y"]} if seen else {})})
             elif k in ("pick", "drop") and (god or e["who"] == c.seat):
                 self._send(c.id, {"t": "chore", "who": e["who"], "kind": k, "item": e["item"]})
+            elif k == "filled" and c.seat in e["held"] + e["freed"]:
+                self._send(c.id, {"t": "filled", "item": e["item"], "held": c.seat in e["held"]})
+            elif k == "discard" and (god or c.seat == e["who"] or c.seat in e["witnesses"]):
+                self._send(c.id, {"t": "discard", "who": e["who"], "item": e["item"], "you": c.seat == e["who"]})
             elif k == "kill" and (god or c.seat in (e["victim"], e["killer"]) or c.seat in e["witnesses"] or me.crow and e["killer"] in me.seen.people):
                 self._send(c.id, {"t": "kill", "victim": e["victim"], "you": c.seat == e["victim"], "crow": g.cfg.crows, "caller": g.cfg.crow_caw and g.caller == e["victim"], "mine": c.seat == e["killer"],
                                   "by": "" if g.cfg.beast_form and not god else e["killer"], "x": e["x"], "y": e["y"]})
@@ -371,16 +384,19 @@ class Room:
         g = s.game
         god = self._sees_all(c)
         if s.closing:
-            self._once(c, "closing", self._closing_state(c, s.closing))
+            self._once(c, "closing", self._decided_state(c, s.closing) if isinstance(s.closing, Council) else self._closing_state(c, s.closing))
             return
         c.sent.pop("closing", None)
+        if s.council:
+            if self._ticks % 4 == 0 or "council" not in c.sent:
+                self._once(c, "council", self._council_state(c, s.council))
+            self._time_left(c, s.council)
+            return
+        c.sent.pop("council", None)
         if s.meeting:
             if self._ticks % 4 == 0 or "meeting" not in c.sent:
                 self._once(c, "meeting", self._meeting_state(c, god))
-            if c.seat and c.seat in s.meeting.asks:
-                left = s.deadline(c.seat)
-                if left is not None and self._ticks % 20 == 0:
-                    self._send(c.id, {"t": "left", "sec": round(left)})
+            self._time_left(c, s.meeting)
             return
         if g.phase != "day":
             return
@@ -396,13 +412,54 @@ class Room:
         self._send(c.id, self._snapshot(c.seat))
         if self._ticks % 5 == 0:
             self._send(c.id, {"t": "prints", "p": self._visible_prints(c.seat)})
-        me = g.players[c.seat]
+        me, view = g.players[c.seat], View(g, c.seat)
+        mine = me.chores + ([me.carry] if me.carry and me.carry.helping else [])
         self._once(c, "chores", {"t": "chores", "list": [
-            {"id": x.id, "item": x.kind.item, "stage": x.stage, "from": x.inherited_from} for x in me.chores], "progress": View(g, c.seat).last_progress})
+            {"id": x.id, "item": x.kind.item, "stage": x.stage, "from": x.inherited_from, **({"help": True} if x.helping else {})} for x in mine], "progress": view.last_progress,
+            **({"help": view.can_help, "today": [[x, n, view.known_left(x)] for x, n in view.today.items()]} if g.stock else {})})
         if self._ticks % 10 == 0:
             m = g.memories[c.seat]
-            rows = [e for e in m.today() if e["kind"] not in ("dawn", "move", "said")][-4:]
+            rows = [e for e in m.today() if e["kind"] not in ("dawn", "move", "said", "plan", "allot")][-4:]
             self._once(c, "notes", {"t": "notes", "rows": [[e["clock"], m.text(e), e["kind"]] for e in rows]})
+
+    def _time_left(self, c: Client, talk) -> None:
+        """人間の番の、残り時間"""
+        if c.seat and c.seat in talk.asks and self._ticks % 20 == 0:
+            left = self.session.deadline(c.seat)
+            if left is not None:
+                self._send(c.id, {"t": "left", "sec": round(left)})
+
+    def _mine(self, c: Client, talk) -> Optional[dict]:
+        """いま、その人が答えを求められている問い"""
+        a = talk.asks.get(c.seat)
+        if a is None or not self.session.was_asked(c.seat, a):
+            return None
+        return {"id": a.id, "kind": a.kind, "options": [o for o in a.options if o], "question": {"who": a.question.who, "text": a.question.text} if a.question else None}
+
+    def _past(self, seat: str, crow: bool) -> list[str]:
+        """これまでの朝の相談と寄り合いの記録（開かれた順。いま開いているものは除く）"""
+        s = self.session
+        rows = [(m.day, 0, m) for m in s.councils if m is not s.council] + [(m.call["day"], 1, m) for m in s.meetings if m is not s.meeting]
+        return [m.transcript() for _, _, m in sorted(rows, key=lambda r: r[:2]) if seat in m.alive or crow]
+
+    def _council_state(self, c: Client, m: Council) -> dict:
+        g = self.session.game
+        me = g.players.get(c.seat)
+        done, total = g.progress()
+        return {
+            "t": "council", "day": m.day, "stage": m.stage, "today": m.today, "draft": m.draft, "people": m.alive, "done": done, "total": total, "key": DRAFT,
+            "cards": [self._card(k) for k in m.cards], "tied": m.tied, "ballots": [self._ballot(b) for b in m.ballots], "mine": self._mine(c, m),
+            "waiting": len(m.asks), "crow": bool(me and me.crow), "past": self._past(c.seat, bool(me and me.crow)) if me else [],
+        }
+
+    @staticmethod
+    def _card(k) -> dict:
+        return {"key": k.key, "authors": k.authors, "says": k.says, "table": k.table, "moves": k.moves}
+
+    def _decided_state(self, c: Client, m: Council) -> dict:
+        """朝の相談の結び：決まった分担と票"""
+        return {"t": "decided", "day": m.day, "how": m.how, "by": m.by, "text": m.verdict(), "table": m.result, "draft": m.draft, "today": m.today,
+                "ballots": [self._ballot(b) for b in m.ballots], "seat": c.seat}
 
     def _snapshot(self, seat: str) -> dict:
         g = self.session.game
@@ -418,6 +475,9 @@ class Room:
             near["prey"] = g.prey(p) or ""
         if p.crow:
             near["caw"] = g.can_caw(p)
+        if g.stock:
+            near["discard"] = bool(p.carry)
+            near["left"] = g.left_near(p)
         ctl = self.session.controllers[seat]
         return {
             "t": "snap", "k": g.tick, "day": g.day, "min": round(g.minutes(), 1), "left": round(g.seconds_left, 1), "place": g.place(p),
@@ -442,16 +502,18 @@ class Room:
     def _meeting_state(self, c: Client, god: bool) -> dict:
         s = self.session
         m, g = s.meeting, s.game
-        a = m.asks.get(c.seat)
-        mine = None
-        if a is not None and s.was_asked(c.seat, a):
-            mine = {"id": a.id, "kind": a.kind, "options": [o for o in a.options if o],
-                    "question": {"who": a.question.who, "text": a.question.text} if a.question else None}
+        mine = self._mine(c, m)
+        if m.stage == "report":                         # 書き終わるまで、誰が欠けたかも帳簿も見せない
+            me = g.players.get(c.seat)
+            here = c.seat in m.alive
+            return {"t": "meeting", "no": m.no, "stage": m.stage, "day": m.call["day"], "today": m.call["work"], "mine": mine, "crow": bool(me and me.crow),
+                    "allotted": m.call["allotment"].get(c.seat, []), "actual": g.carried_today(c.seat) if here else {},
+                    "record": self._record(c.seat, today=True) if me and (me.alive or me.crow) else []}
         voting = m.stage in ("nominate", "verdict")
         state = {
             "t": "meeting", "no": m.no, "stage": m.stage, "stage_ja": STAGE_JA[m.stage], "header": m.header(), "facts": m.facts(),
             "alive": m.alive, "missing": m.call["missing"], "caller": m.call["caller"], "accused": m.accused,
-            "ledger": m.call["ledger"],
+            "ledger": m.call["ledger"], "table": m.table(), "reports": m.reports,
             "lines": [[x.no, x.stage, x.who, x.text, x.to] for x in m.lines],
             "ballots": [self._ballot(b) for b in m.ballots],
             "waiting": sorted(m.asks) if voting else list(m.asks), "hands": list(m.hands), "mine": mine,
@@ -460,15 +522,19 @@ class Room:
         me = g.players.get(c.seat)
         if me and (me.alive or me.crow):
             state["crow"] = me.crow
-            mem = g.memories[c.seat]
-            state["record"] = [[e["day"], e["clock"], mem.text(e), e["kind"]] for e in sorted(mem.entries, key=lambda e: e["tick"])
-                               if e["kind"] not in ("meeting", "exile", "dawn")]
-            state["past"] = [x.transcript() for x in s.meetings[:-1] if c.seat in x.alive or me.crow]
+            state["record"] = self._record(c.seat)
+            state["past"] = self._past(c.seat, me.crow)
         if god:
             state["roles"] = {n: p.role for n, p in g.players.items()}
             state["lies"] = {e["no"]: [_lie_text(x) for x in e.get("claims", []) if x.get("lie")] for e in s.log
                              if e["kind"] == "speech" and e["meeting"] == m.no}
         return state
+
+    def _record(self, seat: str, today: bool = False) -> list:
+        """自分の記録（寄り合いで話すときに見る）"""
+        mem = self.session.game.memories[seat]
+        return [[e["day"], e["clock"], mem.text(e), e["kind"]] for e in sorted(mem.today() if today else mem.entries, key=lambda e: e["tick"])
+                if e["kind"] not in ("meeting", "exile", "dawn", "plan")]
 
     def _closing_state(self, c: Client, m) -> dict:
         """寄り合いの結び：開票と、誰が追放されたか"""
@@ -498,6 +564,8 @@ class Room:
                          "crow_done": sum(d["who"] == p.name and d["crow"] for d in g.deliveries)} for p in g.players.values()],
             "kills": [{**k, "clock": g.clock(k["tick"])} for k in g.kills], "meetings": [m.header() for m in s.meetings],
             "results": [m.exiled for m in s.meetings], "lines": lines, "summary": s.result,
+            "reports": [{"day": e["day"], "who": e["who"], "did": e["did"], "actual": e["actual"], "think": e.get("private", {}).get("think", "")} for e in s.log if e["kind"] == "report"],
+            "councils": [{"day": m.day, "text": m.verdict(), "log": m.transcript()} for m in s.councils if m.done], "shared": bool(g.stock),
             "caws": [{k: e[k] for k in ("day", "clock", "who", "place", "area", "band", "mimic")} for e in s.log if e["kind"] == "caw"],
             "run": s.recorder.dir.name if s.recorder else "",
         }

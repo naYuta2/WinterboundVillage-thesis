@@ -14,6 +14,8 @@ export function el(tag, attrs = {}, ...kids) {
   e.append(...kids.flat(9).filter(k => k !== null && k !== undefined && k !== false && k !== ''));
   return e;
 }
+// 中身を入れ替える（入れ子の並びはほどき、空は飛ばす）
+export const fill = (node, ...kids) => { node.replaceChildren(...kids.flat(9).filter(k => k !== null && k !== undefined && k !== false && k !== '')); return node; };
 export const btn = (text, onclick, cls = 'plain', attrs = {}) => el('button', { type: 'button', class: cls, onclick, ...attrs }, text);
 export const pressed = v => ({ 'aria-pressed': v ? 'true' : 'false' });
 
@@ -27,6 +29,7 @@ export const wolfPicture = () => el('img', { alt: '', src: picture('wolf', 264, 
 export const crowPicture = () => el('img', { alt: '', src: picture('crow', 220, 170, 170, g => drawCrow(g, .66, .82, { angle: 0, moving: true, t: .1 })) });
 export const itemIcon = item => el('img', { alt: '', src: picture('i' + item, 64, 64, 64, g => drawItem(g, item, .5, .5, 1)) });
 
+export const lotName = t => t.replaceAll('初期案', 'くじの表');            // 記録の中での呼び名を、画面での呼び名にする
 export const ROLE = { villager: '村人', wolf: '人狼' };
 export const clockText = m => `${Math.floor(m / 60)}:${String(Math.floor(m / 10) * 10 % 60).padStart(2, '0')}`;
 
@@ -49,18 +52,18 @@ export function sheet(title, ...body) {
 }
 
 // ── 発言の並び（寄り合い・結果・再生で同じ形） ──
-export const STAGE = { testimony: '証言', discuss: '議論', answer: '議論', nominate: '指名', defense: '弁明', verdict: '決選' };
-export function saidRow({ who, to, text, lies, role, think }, mine) {
+export const STAGE = { report: '申告', testimony: '証言', discuss: '議論', answer: '議論', nominate: '指名', defense: '弁明', verdict: '決選' };
+export function saidRow({ who, to, text, lies, role, think, did }, mine) {
   return el('div', { class: 'said' + (mine ? ' mine' : '') }, portrait(who),
-    el('b', {}, who, role === 'wolf' && el('span', { class: 'wolfish' }, '（人狼）'), to && el('span', {}, ` → ${to} に`)),
+    el('b', {}, who, role === 'wolf' && el('span', { class: 'wolfish' }, '（人狼）'), to && el('span', {}, ` → ${to} に`), did && el('span', { class: 'did' }, `申告：${did}`)),
     el('p', {}, text), lies?.length ? el('p', { class: 'lie' }, `嘘：${lies.join('、')}`) : null, think ? el('p', { class: 'think' }, `考え：${think}`) : null);
 }
-export function ballotBox(b) {
+export function ballotBox(b, names = {}) {
   const by = {};
   if (b.votes) for (const [who, to] of Object.entries(b.votes)) (by[to] ||= []).push(who);
   const rows = b.votes ? Object.entries(by).map(([to, w]) => [to, w.length, w.join('・')]) : Object.entries(b.counts).map(([to, n]) => [to, n, '']);
   rows.sort((p, q) => (p[0] === '') - (q[0] === '') || q[1] - p[1]);
-  return el('div', { class: 'votes' }, rows.map(([to, n, who]) => el('div', { class: b.top.includes(to) ? 'top' : '' }, el('b', {}, to || '棄権'), el('span', {}, `${n} 票`), el('span', { class: 'quiet' }, who))));
+  return el('div', { class: 'votes' }, rows.map(([to, n, who]) => el('div', { class: b.top.includes(to) ? 'top' : '' }, el('b', {}, names[to] || to || '棄権'), el('span', {}, `${n} 票`), el('span', { class: 'quiet' }, who))));
 }
 // lines: [{stage, who, to, text, lies, role}]、ballots: [{stage, …}] を、進んだ順に並べる
 export function transcript(lines, ballots, seat) {

@@ -32,7 +32,7 @@ def test_the_packed_code_runs_a_room_by_itself(tmp_path, pyodide):
     code = ("from fuyugomori.room import Room; r = Room(); c = r.connect(); r.receive(c, {'t': 'hello'}); r.receive(c, {'t': 'start'}); "
             "[r.tick() for _ in range(5)]; print(r.phase, r.session.game.phase)")
     got = subprocess.run([sys.executable, "-c", code], cwd=tmp_path / "game", capture_output=True, text=True, timeout=30)
-    assert got.stdout.split() == ["game", "day"], got.stderr
+    assert got.stdout.split() == ["game", "plan"], got.stderr
     assert set(json.loads((out / "pyodide" / "stdlib.json").read_text(encoding="utf-8"))) == {"os.py", "encodings/utf_8.py"}
     assert 'data-engine="worker"' in (out / "index.html").read_text(encoding="utf-8")
 

@@ -1,5 +1,6 @@
 // 寄り合いの画面
-import { $, el, btn, portrait, transcript, ROLE, STAGE } from './ui.js';
+import { $, el, btn, portrait, transcript, cover, uncover, lotName, ROLE, STAGE } from './ui.js';
+import { workTable } from './council.js';
 
 const HINT = {
   testimony: '今日、どこで何をして、誰を見たかを話す番です。', discuss: '気づいたことや、聞きたいことを話せます。なければ見送れます。',
@@ -7,9 +8,17 @@ const HINT = {
   nominate: '追放したい人を選んでください。', verdict: '弁明を聞いて、追放する人を決めてください。',
 };
 const SECRET = new Set(['to_beast', 'to_human', 'kill']);
-let shown = null, tab = 'record', choice = '', lineCount = -1, askId = null, sentId = null;      // sentId: 答えを送り終えた問い
+let start = 'record', shown = null, tab = 'record', choice = '', lineCount = -1, askId = null, sentId = null;      // sentId: 答えを送り終えた問い
 
-export function openMeeting() { shown = null; choice = ''; lineCount = -1; askId = sentId = null; tab = 'record'; $('meeting').classList.remove('aside'); }
+export function openMeeting(table = false) { shown = null; start = table ? 'table' : 'record'; choice = ''; lineCount = -1; askId = sentId = null; tab = start; $('meeting').classList.remove('aside'); }
+
+// 申告がそろったところで、点呼と表を大きく見せる
+export function showTable(app, m) {
+  const c = cover(el('div', { class: 'sheet work-sheet', role: 'dialog', 'aria-label': '点呼と、今日の表' }, el('header', {}, el('h2', {}, m.missing.length ? `${m.missing.join('と')}が死んでいた` : '欠けた人はいない'), btn('話し合いへ', () => { uncover(); app.send({ t: 'skip' }); }, 'main')),
+    el('p', { class: 'quiet' }, facts(m).slice(1).join('　')), workTable(app, m.table, app.game.config.report), el('p', { class: 'quiet' }, '帳簿で分かるのは、品ごとの合計だけです。誰が納めたかも、カラスが運んだかも載りません。')));
+  c.querySelector('button').focus();
+}
+const facts = m => m.table?.length ? m.facts.filter(f => !/^(帳簿|品)：/.test(f)) : m.facts;
 
 export function renderMeeting(app, m) {
   const root = $('meeting'), seat = app.seat, god = !!m.roles, mine = m.mine?.id === sentId ? null : m.mine;
@@ -18,6 +27,7 @@ export function renderMeeting(app, m) {
     root.replaceChildren(shown.head, shown.hall, shown.log, shown.side, shown.hand);
   }
   if (mine && mine.id !== askId) { askId = mine.id; choice = ''; }
+  root.classList.toggle('wide', !!m.table?.length);
   const isVote = mine && ['nominate', 'verdict'].includes(mine.kind);
   const [title, why] = [`${m.no} 回目の寄り合い`, m.header.replace(/^[^（]*（|）$/g, '')];
   const stage = STAGE[m.stage];
@@ -25,8 +35,8 @@ export function renderMeeting(app, m) {
   if (shown.headFor !== m.stage + aside) {                 // 押している途中のボタンが消えないよう、変わったときだけ作り直す
     shown.headFor = m.stage + aside;
     shown.head.replaceChildren(el('h2', {}, title), el('p', { class: 'quiet' }, why),
-      el('ol', { class: 'stages' }, ['証言', '議論', '指名', ...(app.game.config.defense ? ['弁明', '決選'] : [])].map(s => el('li', { class: s === stage ? 'now' : '' }, s))),
-      el('div', { class: 'tools' }, !god && btn(aside ? '発言に戻る' : '自分の記録', () => { root.classList.toggle('aside'); renderMeeting(app, app.meeting); }, 'tool only-narrow'), btn('やめる', () => app.quit(), 'tool')));
+      el('ol', { class: 'stages' }, [app.game.config.shared_work && app.game.config.report ? '申告' : '証言', '議論', '指名', ...(app.game.config.defense ? ['弁明', '決選'] : [])].map(s => el('li', { class: s === stage ? 'now' : '' }, s))),
+      el('div', { class: 'tools' }, !god && btn(aside ? '発言に戻る' : m.table?.length ? '表と記録' : '自分の記録', () => { root.classList.toggle('aside'); renderMeeting(app, app.meeting); }, 'tool only-narrow'), btn('やめる', () => app.quit(), 'tool')));
   }
 
   // 並んだ人（席は作り直さず、中身だけ書き換える）
@@ -53,8 +63,9 @@ export function renderMeeting(app, m) {
   const key = m.lines.length * 10 + m.ballots.length;
   if (key !== lineCount) {
     const box = shown.log, stick = lineCount < 0 || box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-    const lines = m.lines.map(([no, st, who, text, to]) => ({ stage: st, who, text, to, lies: m.lies?.[no], role: m.roles?.[who] }));
-    box.replaceChildren(el('ul', { class: 'facts' }, m.facts.map(f => el('li', {}, f))), ...transcript(lines, m.ballots, seat));
+    const said = r => r ? Object.entries(r).map(([x, n]) => `${x} ${n}`).join('、') || 'なし' : '';
+    const lines = m.lines.map(([no, st, who, text, to]) => ({ stage: st, did: st === 'report' ? said(m.reports?.[who]) : '', who, text, to, lies: m.lies?.[no], role: m.roles?.[who] }));
+    box.replaceChildren(el('ul', { class: 'facts' }, facts(m).map(f => el('li', {}, f))), ...transcript(lines, m.ballots, seat));
     if (lineCount >= 0 && m.lines.length && m.lines.at(-1)[2] !== seat) app.play('talk');
     lineCount = key;
     if (stick) box.scrollTop = m.lines.length || m.ballots.length ? box.scrollHeight : 0;
@@ -66,17 +77,18 @@ export function renderMeeting(app, m) {
 }
 
 function renderSide(app, m, god) {
-  const tabs = god ? [['roles', '配役']] : [['record', '自分の記録'], ['past', '前の寄り合い']];
+  const tabs = [...(m.table?.length ? [['table', '今日の表']] : []), ...(god ? [['roles', '配役']] : [['record', '自分の記録'], ['past', m.table?.length ? '前の相談と寄り合い' : '前の寄り合い']])];
   if (!tabs.some(t => t[0] === tab)) tab = tabs[0][0];
   const pane = el('div', { class: 'pane' });
-  if (tab === 'record') {
+  if (tab === 'table') pane.append(workTable(app, m.table, app.game.config.report));
+  else if (tab === 'record') {
     pane.append(el('p', { class: 'quiet' }, m.crow ? '死んだあとの記録も続いています。' : '選ぶと、話す文に入ります。'));
     let day = 0;
     for (const [d, clock, text, kind] of m.record) {
       if (d !== day) { day = d; pane.append(el('h3', {}, `${d}日目`)); }
       pane.append(btn([el('time', {}, clock), el('span', {}, text)], () => insert(`${clock}ごろ、${text}。`), 'rec' + (SECRET.has(kind) ? ' secret' : '')));
     }
-  } else if (tab === 'past') pane.append(...(m.past.length ? m.past.map(t => el('pre', {}, t)) : [el('p', { class: 'quiet' }, 'まだありません。')]));
+  } else if (tab === 'past') pane.append(...(m.past.length ? m.past.map(t => el('pre', {}, lotName(t))) : [el('p', { class: 'quiet' }, 'まだありません。')]));
   else pane.append(...app.game.players.map(n => el('p', { class: m.roles[n] === 'wolf' ? 'wolfish' : '' }, `${n}：${ROLE[m.roles[n]]}`)));
   shown.side.replaceChildren(el('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, label]) => btn(label, () => { tab = k; shown.sideFor = ''; renderMeeting(app, app.meeting); }, '', { role: 'tab', 'aria-selected': String(tab === k) }))), pane);
 }

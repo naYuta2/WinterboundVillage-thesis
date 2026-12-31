@@ -3,7 +3,9 @@ import { $, el, btn, pressed, clockText } from './ui.js';
 
 const get = async (run, file) => { const r = await fetch(`/runs/${run.split('/').map(encodeURIComponent).join('/')}/system/${file}`); if (!r.ok) throw new Error(`${file} を読めませんでした（${r.status}）`); return r.text(); };
 const rows = t => t.trim().split('\n').filter(Boolean).map(x => JSON.parse(x));
-const LIE = { at: '居場所', did: '納品', saw: '目撃', body: '亡骸の発見', sus: '本心ではない疑い', deny: '人狼であることの否定', attack: '襲うところの目撃', relay: '伝え聞いた襲撃', change: '変身の目撃', alone: '誰にも会っていない' };
+const amount = n => Object.entries(n || {}).map(([x, k]) => `${x} ${k}`).join('、') || 'なし';
+const HOW = { vote: '投票で', runoff: '決選投票で', lot: '同数だったので、くじで' };
+const LIE = { did_n: '申告の数', at: '居場所', did: '納品', saw: '目撃', body: '亡骸の発見', sus: '本心ではない疑い', deny: '人狼であることの否定', attack: '襲うところの目撃', relay: '伝え聞いた襲撃', change: '変身の目撃', alone: '誰にも会っていない' };
 
 export function eventText(e) {
   const fake = e.fake ? '（ふり）' : e.crow ? '（カラス）' : '', names = (a, h) => a?.length ? `（${h}：${a.join('、')}）` : '';
@@ -11,6 +13,11 @@ export function eventText(e) {
     case 'dawn': return [`${e.day}日目の朝`];
     case 'pick': return [`${e.who}が${e.item}を用意した${fake}`];
     case 'drop': return [`${e.who}が${e.place}に${e.item}を納めた${fake}`];
+    case 'plan': return [`${e.who}が分担の案を出した${e.moves?.length ? `（${e.moves.length} 個の変更）` : ''}${e.say ? `「${e.say}」` : ''}`];
+    case 'allot': return [e.how === 'draft' ? '分担は、くじの表のままに決まった' : `${HOW[e.how] || ''}${(e.by || []).join('・') || 'くじの表'}${e.by?.length ? 'の案' : ''}に決まった`];
+    case 'filled': return [`${e.item}がそろった`];
+    case 'discard': return [`${e.who}が${e.item}を破棄した${names(e.witnesses, '見ていた人')}`, 1];
+    case 'report': { const off = amount(e.did) !== amount(e.actual); return [`${e.who}の申告：${amount(e.did)}${off ? `（本当は ${amount(e.actual)}）` : ''}`, off]; }
     case 'turning_beast': return [`${e.who}が${e.place}で狼に変わりはじめた`, 1];
     case 'human': return [`${e.who}が人の姿に戻った${names(e.witnesses, '見ていた人')}`, 1];
     case 'kill': return [`${e.killer}が${e.place}で${e.victim}を襲った${names(e.witnesses, '見ていた人')}`, 1];
