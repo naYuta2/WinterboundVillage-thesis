@@ -163,11 +163,14 @@ function renderChores() {
         c.stage !== 'done' && el('small', {}, c.stage === 'carrying' ? `${c.item}を手に持っている` : `そのあと ${b.place}の${b.label}へ`, c.from && `（${c.from}の残り）`))); }));
 }
 const ORDER = { carrying: 0, todo: 1, done: 2, filled: 2 };
+const many = c => c.n > 1 ? ` ×${c.n}` : '';
 // 村全体の仕事：自分の分担と、終わったあとに手伝える品
 function renderWork() {
   const K = app.info.chores, S = app.world.spots, over = c => c.stage === 'done' || c.stage === 'filled';
-  const rows = [...app.chores].filter(c => !app.crow || c.stage === 'carrying').sort((a, b) => ORDER[a.stage] - ORDER[b.stage]).map(c => { const k = K[c.item], a = S[k.src], b = S[k.dst];
-    return el('div', { class: 'chore' + (over(c) ? ' done' : '') }, itemIcon(c.item), el('div', {}, c.stage === 'carrying' ? ['運ぶ：', el('em', {}, `${b.place}の${b.label}`)] : c.stage === 'done' ? `${c.item}　納めた` : c.stage === 'filled' ? `${c.item}　もうそろった` : [el('em', {}, `${a.place}の${a.label}`), 'で', c.item],
+  const same = new Map();                              // 同じ品で同じ様子の分担は、1 行にまとめて数を出す
+  for (const c of [...app.chores].filter(c => !app.crow || c.stage === 'carrying').sort((a, b) => ORDER[a.stage] - ORDER[b.stage])) { const k = c.item + c.stage; same.has(k) ? same.get(k).n++ : same.set(k, { ...c, n: 1 }); }
+  const rows = [...same.values()].map(c => { const k = K[c.item], a = S[k.src], b = S[k.dst];
+    return el('div', { class: 'chore' + (over(c) ? ' done' : '') }, itemIcon(c.item), el('div', {}, c.stage === 'carrying' ? ['運ぶ：', el('em', {}, `${b.place}の${b.label}`)] : c.stage === 'done' ? `${c.item}${many(c)}　納めた` : c.stage === 'filled' ? `${c.item}${many(c)}　もうそろった` : [el('em', {}, `${a.place}の${a.label}`), 'で', c.item, c.n > 1 && el('b', { class: 'many' }, many(c))],
       !over(c) && el('small', {}, c.stage === 'carrying' ? `${c.item}を手に持っている${c.help ? '（手伝い）' : ''}` : `そのあと ${b.place}の${b.label}へ`))); });
   const rest = app.today.filter(([, , left]) => left !== 0);
   const help = app.help ? el('div', { class: 'helping' }, el('p', {}, app.crow ? '残っている品を、誰の分でも運べる' : app.chores.length ? '自分の分は終わり。残っている品を手伝える' : '今日の分担はない。残っている品を手伝える'),

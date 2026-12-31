@@ -135,13 +135,18 @@ def table(rs: list[dict]) -> str:
     votes = sum(r["villager_votes"] for r in rs) or 1
     wins = Counter((r["winner"], r["reason"]) for r in rs)
     pct = lambda k: f"{wins[k]}（{wins[k] / n:.0%}）"                             # noqa: E731
-    rows = [("試合", f"{n}"), ("人狼の勝ち", pct(("wolf", "kill"))), ("村人の勝ち（支度）", pct(("villager", "chores"))),
+    work = [r for r in rs if "reports" in r]                                    # 村全体の仕事（ver2）
+    share = lambda a, b: f"{sum(r[a] for r in work)} / {sum(r[b] for r in work)}"      # noqa: E731
+    rows = [("試合", f"{n}"), ("人狼の勝ち", pct(("wolf", "kill"))), ("村人の勝ち（仕事）" if work else "村人の勝ち（支度）", pct(("villager", "chores"))),
             ("村人の勝ち（追放）", pct(("villager", "exile"))), ("打ち切り", pct(("", "max_days"))),
-            ("日数（平均）", f"{mean('days'):.1f}"), ("支度の時間（平均・秒）", f"{mean('seconds'):.0f}"),
+            ("日数（平均）", f"{mean('days'):.1f}"), ("昼の長さの合計（平均・秒）" if work else "支度の時間（平均・秒）", f"{mean('seconds'):.0f}"),
             ("寄り合い（平均。うち鐘）", f"{mean('meetings'):.1f}（{mean('bell_meetings'):.1f}）"), ("襲撃（平均）", f"{mean('kills'):.1f}"),
             ("追放のうち人狼", f"{sum(r['wolves_exiled'] for r in rs)} / {out}"),
             ("村人の票のうち人狼に入った割合", f"{sum(r['villager_votes_on_wolf'] for r in rs) / votes:.0%}"),
             ("村人の票のうち棄権", f"{sum(r['villager_votes_abstain'] for r in rs) / votes:.0%}")]
+    if work:
+        rows += [("決まった朝の案のうち人狼の案", share("plans_adopted_wolf", "plans_adopted")), ("破棄（うち人狼）", f"{sum(r['discards'] for r in work)}（{sum(r['discards_by_wolves'] for r in work)}）"),
+                 ("多く言った申告", share("reports_over", "reports")), ("うち人狼", share("reports_over_wolves", "reports_over"))]
     return "| 指標 | 値 |\n|---|---|\n" + "\n".join(f"| {a} | {b} |" for a, b in rows)
 
 
