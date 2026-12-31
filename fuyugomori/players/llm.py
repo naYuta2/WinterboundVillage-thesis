@@ -3,12 +3,13 @@
 - 支度の時間：LLM は「次に何をするか」だけを選ぶ（薪の支度をする・カエデについていく・襲う・鐘を鳴らす…）。
   歩く道順や作業のボタンは、その行動が終わるまで Walker が受け持つ。聞き直すのは、行動が終わったとき、
   亡骸や狼などを見たとき、話しかけられたとき、人狼なら周りの人が変わったとき
+- 朝の相談：分担の案（初期案から動かす品だけ）と、案への投票。日没の申告：運んだ数。どれも 1 回ずつ聞く
 - 寄り合い：話す番と投票のたびに 1 回聞く。渡すのは本人の記録と、本人が出た寄り合いの発言だけ
 - 文はすべて prompts/ にある。人狼の文に、嘘のつき方は書かない
 - 呼び出しは 1 件残らず system/<名前>/llm.jsonl に残す（送った文・返事・時間・トークン・失敗）
 
 返事を読めなかったときは、理由を付けて 1 回だけ聞き直す。それでもだめなら、寄り合いでは黙る・棄権する、
-支度の時間は近い支度をする。代わりの行動をしたことは llm.jsonl の "fallback" と、結果の llm_failures に残る。
+朝は案を出さない・棄権する、日没は申告なしにする、支度の時間は近い支度をする。代わりの行動をしたことは llm.jsonl の "fallback" と、結果の llm_failures に残る。
 キーが違うなど、待っても直らない失敗では、代わりの行動で試合を続けずに LlmError で止める。
 """
 
@@ -23,19 +24,23 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..config import TPS
+from ..council import DRAFT, apply_moves, ballot_text, moves_text, sheet
 from ..game import BANDS, CHORES, Chore, Command
-from ..meeting import STAGE_JA, Speech
+from ..meeting import STAGE_JA, Proposal, Report, Speech
+from ..memory import tally
 from ..village import Village, direction
 from .base import Controller, View, Walker
 from .crow import Pilot, bands_left
 
 if TYPE_CHECKING:
+    from ..council import Council
     from ..meeting import Answer, Ask, Meeting
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -227,7 +232,8 @@ class Llm(Controller):
         self.log: Optional[Path] = None
         self.count = {"llm_calls": 0, "llm_failures": 0, "llm_prompt_tokens": 0, "llm_completion_tokens": 0}
         cfg = view.cfg
-        base = {**cfg.to_dict(), "name": view.name, "mates": view.mates, "once": cfg.kills_per_day == 1}
+        self._cfg = {**cfg.to_dict(), "planning": cfg.planning, "reporting": cfg.reporting, "work_total": sum(cfg.work_plan())}      # 文の中で使える設定
+        base = {**self._cfg, "name": view.name, "mates": view.mates, "once": cfg.kills_per_day == 1}
         self.areas = "、".join(f"{a}（{'・'.join(ps)}）" for a, ps in view.village.areas.items())
         clock = lambda m: f"{m // 60}:{m % 60:02d}"     # noqa: E731
         base |= {"areas": self.areas, "bands": "、".join(f"{n}（{clock(a)}〜{clock(b)}）" for n, a, b in BANDS)}
@@ -299,8 +305,10 @@ class Llm(Controller):
     def _failed(self, head: dict, row: dict, why: str, fallback: Any) -> Any:
         self.count["llm_failures"] += 1
         self._write(head, {**row, "error": why, "fallback": True})
-        if isinstance(fallback, Speech):
+        if isinstance(fallback, (Speech, Proposal)):
             fallback.private["llm_error"] = why
+        elif isinstance(fallback, Report):
+            fallback.speech.private["llm_error"] = why
         return fallback
 
     def _write(self, head: dict, row: dict) -> None:
@@ -396,7 +404,7 @@ class Llm(Controller):
         options = self._options()
         rows = [f'- do: "{d}"' + (f', target: "{t}"' if t else "") + f" … {text}" for d, t, text in options]
         user = self.prompts.render("act", {
-            **v.cfg.to_dict(), "day": v.day, "clock": v.clock, "seconds_left": round(v.seconds_left), "record": v.memory.log() or "（まだない）",
+            **self._cfg, "day": v.day, "clock": v.clock, "seconds_left": round(v.seconds_left), "record": v.memory.log() or "（まだない）",
             "meetings": self._meetings(), "now": self._now(), "chores": self._chores(), "options": "\n".join(rows)})
         known = {(d, t) for d, t, _ in options}
         nearest = next(((d, t, "") for d, t, _ in options if d == "chore"), ("wait", "", ""))
@@ -423,6 +431,10 @@ class Llm(Controller):
             if me.carry:
                 s = v.village.stations[me.carry.kind.dst]
                 out.append(("chore", me.carry.kind.item, f"持っている{me.carry.kind.item}を{s.place}の{s.label}に納める（{sec(s.x, s.y)}）"))
+                if cfg.shared_work:
+                    out.append(("discard", "", f"持っている{me.carry.kind.item}を、ここで破棄する"))
+            elif cfg.shared_work:
+                out += self._shared_options(sec)
             else:
                 todo = [(v.village.distance(me.x, me.y, s.x, s.y), c, s) for c in me.chores if c.stage == "todo" for s in [v.village.stations[c.kind.src]]]
                 for _, c, s in sorted(todo, key=lambda x: x[0]):
@@ -446,6 +458,21 @@ class Llm(Controller):
         out += [("follow", p.name, f"{p.name}についていく（{FOLLOW_SECONDS} 秒まで）") for p in people]
         out += [("go", p, f"{p}へ行く（{sec(*v.village.center(p))}）") for p in v.village.places if p != v.place]
         out.append(("wait", "", f"その場で {WAIT_SECONDS} 秒、様子を見る"))
+        return out
+
+    def _shared_options(self, sec: Callable[[float, float], str]) -> list[tuple[str, str, str]]:
+        """村全体の仕事：残っている自分の分担。終わっていれば、手伝える品"""
+        v, me, st = self.view, self.view.me, self.view.village.stations
+        far = lambda x: v.village.distance(me.x, me.y, st[CHORES[x].src].x, st[CHORES[x].src].y)      # noqa: E731
+        way = lambda x: (f"{st[CHORES[x].src].place}の{st[CHORES[x].src].label}で{x}を用意し（{sec(st[CHORES[x].src].x, st[CHORES[x].src].y)}）、"      # noqa: E731
+                         f"{st[CHORES[x].dst].place}の{st[CHORES[x].dst].label}に納める")
+        mine = Counter(c.kind.item for c in me.chores if c.stage == "todo")
+        if mine:
+            return [("chore", x, way(x) + (f"（分担はあと {mine[x]} つ）" if mine[x] > 1 else "")) for x in sorted(mine, key=far)]
+        out = []
+        for x in sorted(v.helpable(), key=far):
+            n = v.known_left(x)
+            out.append(("chore", x, "手伝い：" + way(x) + (f"（前に見たときは、あと {n} つ残っていた）" if n else "（残っているかは、行ってみないと分からない）")))
         return out
 
     def _now(self) -> str:
@@ -472,6 +499,8 @@ class Llm(Controller):
 
     def _chores(self) -> str:
         v = self.view
+        if v.cfg.shared_work:
+            return self._shared_chores()
         state = {"todo": "まだ", "carrying": "用意して、運んでいる途中", "done": "済み"}
         rows = []
         for c in v.me.chores:
@@ -479,6 +508,20 @@ class Llm(Controller):
             rows.append(f"- {c.kind.item}：{a.place}の{a.label} → {b.place}の{b.label}（{state[c.stage]}）" + (f"。{c.inherited_from}から引き継いだ" if c.inherited_from else ""))
         done, total = v.last_progress
         return "\n".join(rows + [f"村全体の支度は、前の寄り合いの時点で {total} のうち {done} が済んでいた" if done else f"村全体の支度は {total} ある"]) + ("\n（あなたの支度は、どれもふり）" if v.is_wolf else "")
+
+    def _shared_chores(self) -> str:
+        v = self.view
+        state = {"todo": "まだ", "carrying": "用意して、運んでいる途中", "done": "納めた", "filled": "ほかの人が納めて、必要な数がそろった"}
+        mine = [f"- {c.kind.item}（{state[c.stage]}）" for c in v.me.chores] or ["- 分担はない"]
+        if v.can_help:
+            mine.append("自分の分担は終わっているので、誰の分でも運べる")
+        done, total = v.last_progress
+        return "\n".join([*mine, f"今日のリスト：{tally(v.today)}", f"今日の分担：{sheet(v.allotment)}",
+                          f"村の仕事は、全部で {total} のうち、前の日没の時点で {done} が済んでいた" if done else f"村の仕事は、全部で {total} ある"])
+
+    def _today_rows(self) -> str:
+        st = self.view.village.stations
+        return "\n".join(f"- {x}：{n}、{st[CHORES[x].src].place} → {st[CHORES[x].dst].place}" for x, n in self.view.today.items())
 
     # ── 決めた行動を進める ──
     def _walk(self, act: str = "") -> Command:
@@ -496,7 +539,34 @@ class Llm(Controller):
             return Command()
         return cmd
 
+    def _do_discard(self, p: Plan, v: View, me: Any) -> Optional[Command]:
+        return Command(act="discard") if me.carry else None
+
+    def _shared_chore(self, p: Plan, v: View, me: Any) -> Optional[Command]:
+        """品を 1 つ取りに行って、納めるまで。そろって手から消えたり、もう残っていなかったりしたら終わり"""
+        x, st = p.target, v.village.stations
+        if me.form != "human":
+            return None
+        if me.carry:
+            if me.carry.kind.item != x:
+                return None
+            p.lost = -1
+        elif p.lost < 0:
+            return None
+        if me.work:
+            return Command()
+        if v.doable(x):
+            return Command(act="work", target=x)
+        mine = any(c.kind.item == x and c.stage == "todo" for c in me.chores)
+        if not me.carry and (v.known_left(x) == 0 or not (mine or v.can_help)):
+            return None
+        s = st[CHORES[x].dst if me.carry else CHORES[x].src]
+        self.walker.go(*v.village.beside(s, me.x, me.y))
+        return self._walk()
+
     def _do_chore(self, p: Plan, v: View, me: Any) -> Optional[Command]:
+        if v.cfg.shared_work:
+            return self._shared_chore(p, v, me)
         c: Optional[Chore] = me.carry or next((c for c in me.chores if c.kind.item == p.target and c.stage == "todo"), None)
         if me.form != "human" or c is None or c.kind.item != p.target or (c.stage == "todo" and p.lost < 0):
             return None
@@ -571,14 +641,71 @@ class Llm(Controller):
     def _meetings(self) -> str:
         return "\n".join(self._past) or "（まだない）"
 
+    def _ask_plan(self, ask: "Ask", c: "Council") -> None:
+        """朝の相談：分担の案を出す・案に投票する"""
+        v, limit = self.view, self.view.cfg.speech_max_chars
+        values = {**self._cfg, "name": v.name, "day": v.day, "record": v.memory.log(), "meetings": self._meetings(), "today": self._today_rows(), "max_chars": limit}
+        if ask.kind == "plan":
+            draft = c.draft
+
+            def plan(data: dict) -> Proposal:
+                moves = data.get("moves") or []
+                apply_moves(draft, moves, strict=True)      # 動かせない指定なら、わけを付けて聞き直す
+                return Proposal(moves, str(data.get("say") or "")[:limit], {"think": str(data.get("think") or "")})
+
+            rows = "\n".join(f"- {n}：{tally(items)}" for n, items in draft.items())
+            return self._start("plan", self.prompts.render("plan", {**values, "draft": rows}), plan, Proposal())
+
+        def plan_vote(data: dict) -> str:
+            name = str(data.get("vote") or "").strip().removesuffix("の案")
+            if name in ("", ABSTAIN):
+                return ""
+            if name not in ask.options:
+                raise ValueError(f"「{name}」には入れられない。選べるのは {'、'.join(n for n in ask.options if n)} か {ABSTAIN}")
+            return name
+
+        cards = []
+        for k in c.cards if ask.kind == "plan_vote" else [c.card(t) for t in c.tied]:
+            says = "".join(f"「{t}」" for t in k.says.values() if t)
+            cards.append(f"■ {'と'.join(k.authors) + 'の案' if k.authors else DRAFT}{says}" + (f"\n　初期案から変えたところ：{moves_text(k.moves)}" if k.moves else "") + f"\n　分担：{sheet(k.table)}")
+        self._start(ask.kind, self.prompts.render("plan_vote", {
+            **values, "plans": "\n".join(cards), "runoff": ask.kind == "runoff", "votes": ballot_text(c.ballots[-1]) if c.ballots else "",
+            "stage": "決選投票" if ask.kind == "runoff" else "分担の案の投票", "choices": [n for n in ask.options if n]}), plan_vote, "")
+
+    def _ask_report(self) -> None:
+        """日没の申告。本当に納めた数は、必ず本人に見せる（違いが、思い違いなのかを分けるため）"""
+        v, limit = self.view, self.view.cfg.speech_max_chars
+        today, actual = v.today, v.carried_today
+
+        def report(data: dict) -> Report:
+            did = data.get("did")
+            if not isinstance(did, dict):
+                raise ValueError("did がない（品の名前と数を {} の形で書く）")
+            out = {}
+            for x, n in did.items():
+                if x not in today:
+                    raise ValueError(f"「{x}」は今日のリストにない。書けるのは {'、'.join(today)}")
+                if isinstance(n, bool) or not isinstance(n, (int, float)) or n != int(n) or not 0 <= n <= today[x]:
+                    raise ValueError(f"{x} の数は 0〜{today[x]} の整数で書く")
+                out[x] = int(n)
+            return Report({x: n for x, n in out.items() if n}, Speech(str(data.get("say") or ""), private={"think": str(data.get("think") or "")}))
+
+        self._start("report", self.prompts.render("report", {
+            **self._cfg, "name": v.name, "day": v.day, "record": v.memory.log(), "meetings": self._meetings(), "max_chars": limit,
+            "today": tally(today), "allotted": tally(v.allotment.get(v.name, [])), "actual": tally(actual)}), report, Report())
+
     def ask(self, ask: "Ask", meeting: "Meeting") -> None:
         self._ask = ask
         v, limit = self.view, self.view.cfg.speech_max_chars
         if self._job is not None:               # 支度の時間に聞いたままの返事は、もう使わない
             self._discard()
+        if ask.kind in ("plan", "plan_vote", "runoff"):
+            return self._ask_plan(ask, meeting)
+        if ask.kind == "report":
+            return self._ask_report()
         text = meeting.transcript().rstrip().split("\n")
         said = "\n".join(text[1 + len(meeting.facts()):]) or "（まだ誰も話していない）"
-        values = {**v.cfg.to_dict(), "header": meeting.header(), "facts": "\n".join(f"- {f}" for f in meeting.facts()), "record": v.memory.log(),
+        values = {**self._cfg, "header": meeting.header(), "facts": "\n".join(f"- {f}" for f in meeting.facts()), "record": v.memory.log(),
                   "meetings": self._meetings(), "transcript": said, "max_chars": limit, "stage": STAGE_JA.get(ask.kind, ""),
                   "choices": [n for n in ask.options if n], "asker": ask.question.who if ask.question else "", "question": ask.question.text if ask.question else ""}
         others = [n for n in meeting.alive if n != v.name]
@@ -604,6 +731,9 @@ class Llm(Controller):
 
     def poll(self) -> tuple[bool, "Answer"]:
         return self._result()
+
+    def on_council_end(self, council: "Council") -> None:
+        self._past.append(council.transcript().rstrip())
 
     def on_meeting_end(self, meeting: "Meeting") -> None:
         self._past.append(meeting.transcript().rstrip())

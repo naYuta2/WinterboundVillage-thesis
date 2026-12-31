@@ -105,7 +105,7 @@ class Stock:
         out = {x: n // k + (i < n % k) for i, x in enumerate(kinds)}
         for _ in range(k // 2):                # 数がそろいすぎないよう、少しずらす
             a, b = rng.choice(kinds), rng.choice(kinds)
-            if a != b and out[a] > 1:
+            if a != b and out[a] > 1 and out[b] < 4:
                 out[a], out[b] = out[a] - 1, out[b] + 1
         return {x: out[x] for x in in_order(out)}
 
